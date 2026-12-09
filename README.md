@@ -27,6 +27,7 @@ js/games/carrera.js   minijuego Carrera de vallas
 js/games/ruleta.js    minijuego Ruleta (la porción se abre y revela el nombre real de atrás)
 js/games/ski.js       minijuego Ski (bajada vista de frente: saltos, bolas de nieve, animales, cámara lenta…)
 js/games/paracaidas.js minijuego Paracaídas (saltan del avión; gana quien cae más cerca del centro de la diana)
+js/games/sumo.js      minijuego Sumo (luchadores inflables; el último que queda en el ring presenta)
 ```
 
 **Justicia:** en todos los juegos el ganador se sortea primero con `crypto.getRandomValues`
