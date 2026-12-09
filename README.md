@@ -25,6 +25,7 @@ js/games/gachapon.js  minijuego Gachapón
 js/games/plinko.js    minijuego Plinko
 js/games/carrera.js   minijuego Carrera de vallas
 js/games/ruleta.js    minijuego Ruleta (la porción se abre y revela el nombre real de atrás)
+js/games/ski.js       minijuego Ski (bajada vista de frente, esquí o snowboard al azar, saltos y caídas)
 ```
 
 **Justicia:** en todos los juegos el ganador se sortea primero con `crypto.getRandomValues`
