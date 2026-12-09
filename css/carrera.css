@@ -36,3 +36,6 @@
 }
 .race-msg[hidden] { display: none; }
 .race-msg .pill-btn { font-size: 15px; padding: 11px 22px; }
+
+/* Carrera y Ski: la pista ocupa todo el ancho disponible */
+.race .race-board { width: 100%; max-width: none; max-height: none; }

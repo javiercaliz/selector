@@ -50,8 +50,9 @@
       segs.push({ type: 'dive', t0: t, t1: t + 0.5, x0: z, x1: z + 5, dir, ...extra });
       t += 0.5; z += 5; pose = 'dive';
     } else if (kind === 'snowball') {
-      segs.push({ type: 'snowball', t0: t, t1: t + 1.15, x0: z, x1: z + 46, dir, ...extra });
-      t += 1.15; z += 46;
+      const D = Math.min(66, META - 12 - z), dur = D / 46;
+      segs.push({ type: 'snowball', t0: t, t1: t + dur, x0: z, x1: z + D, dir, ...extra });
+      t += dur; z += D;
       segs.push({ type: 'burst', t0: t, t1: t + 0.35, x0: z, x1: z + 2, dir });
       t += 0.35; z += 2;
     } else {
@@ -206,7 +207,7 @@
     for (const { i, s } of balls) {
       if (!scripts[i].segs.includes(s) || busy.has(i)) continue;
       const zb = t => s.x0 + (s.x1 - s.x0) * clamp((t - s.t0) / (s.t1 - s.t0), 0, 1);
-      let best = null;
+      const hits = [];
       scripts.forEach((sc, j) => {
         if (j === i || busy.has(j)) return;
         if (!(zAt(sc, s.t0) > s.x0 + 0.5 && zAt(sc, s.t1) < s.x1 - 0.5)) return;
@@ -215,31 +216,43 @@
         const tc = (a + b) / 2;
         const { seg } = segAt(sc, tc);
         if (seg.type !== 'ski' || seg.first) return;
-        if (!best || tc < best.tc) best = { j, tc };
+        hits.push({ j, tc });
       });
-      if (!best) continue;
-      const { j, tc } = best, sc = scripts[j];
+      if (!hits.length) continue;
+      hits.sort((a, b) => a.tc - b.tc);
       const burst = scripts[i].segs[scripts[i].segs.indexOf(s) + 1];
-      busy.add(j); busy.add(i);
-      const z = cutAt(sc, tc);
-      s.victim = j; s.victimT = tc;
-      sc.segs.push({ type: 'swept', t0: tc, t1: s.t1, x0: z, x1: s.x1, follow: i, ball: s });
-      let t = burst.t0, zz = burst.x0;
-      const dx = sign() * 1.3;
-      sc.segs.push({ type: 'burst', t0: t, t1: burst.t1, x0: zz, x1: burst.x1, follow: i, dx, dir: sign() });
-      t = burst.t1; zz = burst.x1;
-      if (Math.random() < 0.15) {
-        sc.segs.push({ type: 'out', t0: t, t1: Infinity, x0: zz, x1: zz, follow: i, dx, dir: 1, pose: 'lie' });
-        sc.out = true; sc.finish = Infinity;
-        continue;
-      }
-      const d = rnd(1.0, 1.8);
-      sc.segs.push({ type: 'down', t0: t, t1: t + d, x0: zz, x1: zz, follow: i, dx, dir: 1 });
-      t += d;
-      sc.segs.push({ type: 'getup', t0: t, t1: t + 0.5, x0: zz, x1: zz, follow: i, dx, dir: 1 });
-      t += 0.5;
-      runFrom(sc, t, zz, { blend: { follow: i, dx, z0: zz } });
+      busy.add(i);
+      s.victims = [];
+      const side = sign();
+      hits.slice(0, 3).forEach(({ j, tc }, n) => {
+        const sc = scripts[j];
+        busy.add(j);
+        const z = cutAt(sc, tc);
+        s.victims.push({ j, t: tc });
+        sc.segs.push({ type: 'swept', t0: tc, t1: s.t1, x0: z, x1: s.x1, follow: i, ball: s });
+        let t = burst.t0, zz = burst.x0;
+        const dx = (n % 2 ? -side : side) * (1.3 + 1.1 * Math.floor(n / 2));
+        sc.segs.push({ type: 'burst', t0: t, t1: burst.t1, x0: zz, x1: burst.x1, follow: i, dx, dir: sign() });
+        t = burst.t1; zz = burst.x1;
+        if (Math.random() < 0.15) {
+          sc.segs.push({ type: 'out', t0: t, t1: Infinity, x0: zz, x1: zz, follow: i, dx, dir: 1, pose: 'lie' });
+          sc.out = true; sc.finish = Infinity;
+          return;
+        }
+        const d = rnd(1.0, 1.8);
+        sc.segs.push({ type: 'down', t0: t, t1: t + d, x0: zz, x1: zz, follow: i, dx, dir: 1 });
+        t += d;
+        sc.segs.push({ type: 'getup', t0: t, t1: t + 0.5, x0: zz, x1: zz, follow: i, dx, dir: 1 });
+        t += 0.5;
+        runFrom(sc, t, zz, { blend: { follow: i, dx, z0: zz } });
+      });
     }
+  }
+  /** Radio de la bola en el tiempo t: crece al rodar y con cada uno que se lleva puesto. */
+  function ballR(s, t) {
+    const p = clamp((t - s.t0) / (s.t1 - s.t0), 0, 1);
+    const caught = (s.victims || []).filter(v => t >= v.t).length;
+    return 0.45 + 0.9 * p + 0.3 * caught;
   }
 
   /** Arma la carrera de todos de modo que `winnerIdx` llegue primero (con final reñido si se puede). */
@@ -619,7 +632,7 @@
   }
 
   /** La bola de nieve que rueda con el que se cayó (y, si arrastró a alguien, con ese también). */
-  function drawBall(c, cx, cy, Rpx, roll, owner, victim, alpha, grow) {
+  function drawBall(c, cx, cy, Rpx, roll, owner, victims, alpha, grow) {
     c.save();
     c.globalAlpha = alpha;
     c.translate(cx, cy);
@@ -632,7 +645,12 @@
     ];
     if (owner.ride === 'ski') limbs.push([roll + 0.22, 1.6, owner.gear, 0.08]);
     if (owner.ride === 'board') limbs.push([roll + 0.22, 1.45, owner.gear, 0.22]);
-    if (victim) limbs.push([roll + 1.4, 1.3, victim.pants, 0.16], [roll + 3.1, 1.28, victim.color, 0.14], [roll + 5.0, 1.32, victim.pants, 0.16]);
+    victims.forEach((v, n) => {
+      const o = n * 0.9;
+      limbs.push([roll + 1.4 + o, 1.3, v.pants, 0.16], [roll + 3.1 + o, 1.28, v.color, 0.14], [roll + 5.0 + o, 1.32, v.pants, 0.16]);
+      if (v.ride === 'ski') limbs.push([roll + 1.2 + o, 1.55, v.gear, 0.07]);
+      else if (v.ride === 'board') limbs.push([roll + 1.2 + o, 1.45, v.gear, 0.2]);
+    });
     for (const [a, l, col, w] of limbs) limb(a, Rpx * l, col, Math.max(1.5, Rpx * w));
     const g = c.createRadialGradient(-Rpx * 0.35, -Rpx * 0.35, Rpx * 0.1, 0, 0, Rpx);
     g.addColorStop(0, '#ffffff'); g.addColorStop(0.7, '#eef3fb'); g.addColorStop(1, '#c4d3ea');
@@ -915,19 +933,23 @@
         case 'stuck': st.rot = st.dir * Math.PI; st.bury = 1; st.labelH = 1.15; break;
         case 'unstuck': st.rot = st.dir * Math.PI * (1 + easeOut(p)); st.bury = 1 - ss(p * 2.5); st.h += Math.sin(Math.PI * p) * 0.5; st.labelH = 1.6; break;
         case 'snowball': {
-          const R = 0.45 + 0.9 * p;
-          st.ball = { R, roll: (st.z - seg.x0) / 0.9, victim: seg.victim != null && t >= seg.victimT ? seg.victim : null, alpha: 1, grow: 1 };
+          const R = ballR(seg, t);
+          st.ball = { R, roll: (st.z - seg.x0) / 0.9, victims: (seg.victims || []).filter(v => t >= v.t).map(v => v.j), alpha: 1, grow: 1 };
           st.hidden = true; st.labelH = 2 * R + 0.35;
           break;
         }
         case 'swept': {
-          const b = seg.ball, R = 0.45 + 0.9 * clamp((t - b.t0) / (b.t1 - b.t0), 0, 1);
-          st.hidden = true; st.labelH = 2 * R + 0.35; st.labelDX = 1.1;
+          const b = seg.ball, R = ballR(b, t);
+          const n = Math.max(0, (b.victims || []).findIndex(v => v.j === i));
+          st.hidden = true; st.labelH = 2 * R + 0.35 - 0.45 * (n + 1); st.labelDX = (n % 2 ? -1 : 1) * (1.1 + 0.6 * Math.floor(n / 2)) * R / 1.35;
           break;
         }
         case 'burst':
           st.rot = st.dir * Math.PI / 2; st.labelH = lieH; st.fade = p;
-          if (seg.follow == null) st.ball = { R: 1.35, roll: (seg.x0 - sc.segs[sc.segs.indexOf(seg) - 1].x0) / 0.9, victim: null, alpha: 1 - p, grow: 1 + 0.5 * p };
+          if (seg.follow == null) {
+            const prev = sc.segs[sc.segs.indexOf(seg) - 1];
+            st.ball = { R: ballR(prev, prev.t1), roll: (seg.x0 - prev.x0) / 0.9, victims: (prev.victims || []).map(v => v.j), alpha: 1 - p, grow: 1 + 0.5 * p };
+          }
           break;
         case 'forest': {
           const off = seg.side * (this.CW + 3.5);
@@ -1525,7 +1547,7 @@
         const b = st.ball, R = b.R * g.k;
         c.save(); c.fillStyle = 'rgba(60,80,140,.22)';
         c.beginPath(); c.ellipse(g.x, g.y, R * 0.9, R * 0.18, 0, 0, Math.PI * 2); c.fill(); c.restore();
-        drawBall(c, g.x, g.y - R, R, b.roll, l, b.victim != null ? this.lanes[b.victim] : null, alpha * b.alpha, b.grow);
+        drawBall(c, g.x, g.y - R, R, b.roll, l, b.victims.map(j => this.lanes[j]), alpha * b.alpha, b.grow);
       }
       if (st.hidden) return;
       const p = this.proj(st.x, st.z, st.h);
