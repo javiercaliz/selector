@@ -527,6 +527,46 @@
     return [cx + Math.sin(tilt) * hgt * 0.75, cy - Math.cos(tilt) * hgt * 0.75];
   }
 
+  /** El paracaídas ya en el piso: tela que se desinfla, flamea un ratito y queda arrugada, con las cuerdas a la espalda. */
+  function drawSlumped(c, x, gy, s, u, away, time, color, stripe, k = 1) {
+    const q = smooth(clamp(u / 1.1, 0, 1));                       // 0 recién tocó, 1 ya desinflado
+    const flap = 0.04 + 0.3 * (1 - smooth(clamp((u - 0.6) / 1.8, 0, 1)));
+    const wdt = s * k * (0.55 + 0.35 * q), hgt = s * k * (0.75 * (1 - q) + 0.2);
+    const cx = x + away * (s * 0.35 + wdt * 0.95);
+    const N = 14, pts = [];
+    for (let j = 0; j <= N; j++) {
+      const v = j / N * 2 - 1, e = Math.pow(Math.max(0, 1 - v * v), 0.6);
+      const wob = 1 + flap * Math.sin(time * 9 + j * 1.3) + 0.12 * Math.sin(j * 2.7);
+      pts.push([cx + v * wdt, gy - hgt * e * wob]);
+    }
+    // cuerdas desde la espalda hasta el borde de la tela
+    c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = 0.9;
+    c.beginPath();
+    const back = [x + away * s * 0.08, gy - s * 0.45];
+    for (const j of [1, 4, 7]) {
+      const p = pts[away > 0 ? j : N - j];
+      c.moveTo(back[0], back[1]); c.quadraticCurveTo((back[0] + p[0]) / 2, gy - s * 0.05, p[0], p[1] + hgt * 0.3);
+    }
+    c.stroke();
+    // la tela
+    c.save();
+    c.beginPath(); c.moveTo(cx - wdt, gy);
+    for (const p of pts) c.lineTo(p[0], p[1]);
+    c.lineTo(cx + wdt, gy); c.closePath();
+    c.fillStyle = color; c.fill();
+    c.clip();
+    c.fillStyle = stripe || 'rgba(255,255,255,.5)';
+    for (let i = -2; i <= 2; i += 2) c.fillRect(cx + i * wdt / 3.2 - wdt / 7, gy - s * 1.2, wdt / 3.5, s * 1.3);
+    // pliegues
+    c.strokeStyle = 'rgba(0,0,0,.16)'; c.lineWidth = Math.max(1, s * 0.025);
+    for (const f of [-0.55, -0.15, 0.3, 0.65]) {
+      const p = pts[Math.round((f + 1) / 2 * N)];
+      c.beginPath(); c.moveTo(p[0], p[1] + 2); c.quadraticCurveTo(p[0] + wdt * 0.12, (p[1] + gy) / 2, p[0] - wdt * 0.05, gy); c.stroke();
+    }
+    c.fillStyle = 'rgba(0,0,0,.12)'; c.fillRect(cx - wdt, gy - hgt * 0.25, wdt * 2, hgt);
+    c.restore();
+  }
+
   function drawUmbrella(c, hand, s, color, tilt) {
     const r = s * 0.85;
     const cx = hand[0] + Math.sin(tilt) * s * 0.75, cy = hand[1] - Math.cos(tilt) * s * 0.75;
@@ -1601,12 +1641,8 @@
             if (s.style === 'drag' && u < slideDur(s)) {
               drawCanopy(c, [x + away * fs * 0.4, gy - fs * 0.15], fs, { color: s.malf === 'tangle' ? '#f1eff8' : l.color, tilt: away * 1.35, open: 1 });
             } else {
-              const q = clamp(u / 0.9, 0, 1);
-              const hx = x + away * fs * (0.6 + 0.5 * q);
-              c.fillStyle = s.malf === 'tangle' ? '#f1eff8' : l.color;
-              c.beginPath(); c.ellipse(hx, gy - fs * 0.05, fs * (0.55 + 0.25 * q), fs * (0.6 * (1 - q) + 0.16), 0, Math.PI, Math.PI * 2); c.fill();
-              c.fillStyle = 'rgba(255,255,255,.4)';
-              c.beginPath(); c.ellipse(hx, gy - fs * 0.05, fs * (0.3 + 0.15 * q), fs * (0.4 * (1 - q) + 0.09), 0, Math.PI, Math.PI * 2); c.fill();
+              const tangle = s.malf === 'tangle';
+              drawSlumped(c, x, gy, fs, u, away, this.time + s.i, tangle ? '#f1eff8' : l.color, tangle ? l.color : null, s.malf === 'tiny' ? 0.5 : 1);
             }
           }
           G = drawGuy(c, x, gy, fs, { ...base, ...P });
