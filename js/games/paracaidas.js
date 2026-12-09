@@ -51,7 +51,7 @@
     if (t <= s.tj) return H0;
     const tf = Math.min(t, s.tEff) - s.tj;
     let h = H0 - (tf < 1 ? s.vf * tf * tf / 2 : s.vf * (tf - 0.5));
-    if (t <= s.tEff) return h;
+    if (t <= s.tEff) return Math.max(s.groundH, h);
     const u = Math.min(t - s.tEff, OPEN);
     h -= s.vf * u - (s.vf - s.vc) * u * u / (2 * OPEN);
     if (t <= s.tEff + OPEN) return h;
@@ -72,6 +72,7 @@
   function phaseAt(s, t) {
     if (t < s.tj) return s.scared && t >= s.tCling ? 'cling' : 'plane';
     if (s.carried && t >= s.carried.tk) return 'carried';
+    if (t >= s.tland) return 'landed';
     if (t < s.topen) return 'free';
     if (s.attach && t < s.attach.tr) return 'attached';
     if (t < s.tEff) return s.attach && s.attach.kind === 'surf' ? 'free' : 'fail';
@@ -95,6 +96,7 @@
       const p = (t - a.tr) / (s.tland - a.tr);
       return lerp(a.xr, s.xTouch, smooth(p)) + windAt(ex, t) * (1 - p * p * p) * smooth(Math.min(1, t - a.tr));
     }
+    if (s.malf === 'laundry') return t < s.tland ? lerp(s.xExit, s.xLand, smooth(clamp((t - s.tj) / (s.tland - s.tj), 0, 1))) : s.xLand;
     if (!a && t < s.tEff) return lerp(s.xExit, s.xOpen, smooth(clamp((t - s.tj) / (s.tEff - s.tj), 0, 1)));
     if (!a && t < s.tland) {
       const p = (t - s.tEff) / (s.tland - s.tEff);
@@ -113,8 +115,8 @@
       const Hn = H0 - s.groundH;
       const tEff = (OPEN + (Hn + s.vf * (s.tj + 0.5) - OPEN * (s.vf + s.vc) / 2) / s.vc - s.tland) / (s.vf / s.vc - 1);
       const hc = Hn - s.vf * (tEff - s.tj - 0.5) - OPEN * (s.vf + s.vc) / 2;
-      const topen = tEff - (s.malf ? FAIL : 0);
-      if (topen - s.tj >= 3 && hc >= 45) { s.tEff = tEff; s.topen = topen; return; }
+      const topen = tEff - (s.malf === 'tangle' ? FAIL : 0);
+      if (topen - s.tj >= 3 && hc >= (s.hcMin || 45)) { s.tEff = tEff; s.topen = topen; return; }
       s.tland += hc < 45 ? 0.4 : -0.4;
     }
   }
@@ -163,6 +165,18 @@
         s.xLand = sp.x + (sp.kind === 'tree' ? side * 2.8 : sp.kind === 'pool' ? rnd(-3, 3) : 0);
       }
       if (s.gear === 'umbrella' && (s.style === 'drag' || s.style === 'roll')) s.style = 'stand';
+      // ropa sucia: no hay reserva, cae nomás (nunca a los dos que pelean el centro)
+      if (s.malf === 'laundry' && sc.some(o => o && o.malf === 'laundry')) s.malf = 'tiny';
+      if ((s.malf === 'laundry' || s.malf === 'tiny') && (i === w || i === runner)) s.malf = 'tangle';
+      if (s.malf === 'laundry') {
+        if (s.spot) { s.spot = null; s.kind = 'grass'; s.groundH = 0; s.xLand = side > 0 ? rnd(15.5, 24) : -rnd(15.5, 20); }
+        s.style = 'crater';
+      }
+      // paracaídas chiquito: se queda con ese y baja mucho más rápido
+      if (s.malf === 'tiny') {
+        s.vc = rnd(27, 31); s.hcMin = 95;
+        if (!s.spot && i !== w) s.style = pick(['face', 'butt', 'roll']);
+      }
       s.xTouch = s.xLand;
       const away = Math.sign(s.xLand) || 1;
       if (s.style === 'drag') s.xTouch = s.xLand - away * 7;
@@ -186,7 +200,19 @@
     // que el resto no aterrice todo junto (el final queda para los dos que pelean el centro)
     const rest = sc.filter(s => s.i !== w && s.i !== runner).sort((a, b) => a.tland - b.tland);
     for (let k = 1; k < rest.length; k++) if (rest[k].tland - rest[k - 1].tland < 0.35) rest[k].tland = rest[k - 1].tland + 0.35;
-    sc.forEach(solve);
+    // el del paracaídas chico abre a la altura de siempre (así se ve cómo pasa a los demás)
+    for (const s of sc) if (s.malf === 'tiny') {
+      const hc = rnd(130, 170), Hn = H0 - s.groundH;
+      const tEff = s.tj + 0.5 + (Hn - hc - OPEN * (s.vf + s.vc) / 2) / s.vf;
+      s.tland = tEff + OPEN + hc / s.vc;
+    }
+    sc.forEach(s => { if (s.malf !== 'laundry') solve(s); });
+    for (const s of sc) if (s.malf === 'laundry') {
+      const tEnd = sc[w].tland - 3.6 - 1.6;
+      s.vf = clamp((H0 - s.groundH) / (tEnd - s.tj - 0.5), 42, 80);
+      s.tland = s.tj + 0.5 + (H0 - s.groundH) / s.vf;
+      s.tEff = Infinity; s.topen = s.tj + rnd(2.5, 4);
+    }
 
     const ex = { wind: [], lost: [], goose: null, highfive: null, selfie: null, attach: null, flock: null, tangle: null, bonk: null, dog: null, showdown: null, winner: w, runner };
     const gusts = Math.random() < 0.5 ? 2 : 1;
@@ -198,6 +224,7 @@
     const wins = [];
     const clear = (a, b) => wins.every(([c, d]) => b + 0.5 < c || a > d + 0.5);
     const reg = (a, b) => wins.push([a, b]);
+    for (const s of sc) if (s.malf === 'laundry') reg(s.tland - 1.8, s.tland + 1.3);
     const pickT = (lo, hi, pre, post) => {
       if (hi < lo) return null;
       for (let k = 0; k < 14; k++) { const t = rnd(lo, hi); if (clear(t - pre, t + post)) return t; }
@@ -219,7 +246,7 @@
         if (diff(lo) <= 0 || diff(hi) >= 0) continue;
         for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (diff(m) > 0) lo = m; else hi = m; }
         const tg = (lo + hi) / 2, tr = tg + rel;
-        if (C.tj > tg - 3) continue;
+        if (C.tj > tg - 3 || !clear(tg - 0.8, tr + 0.6)) continue;
         const a = { kind, D, tg, tr, f2: kind === 'hitch' ? 0.55 : 0.35, acc: 35, v0: D.vc, off: kind === 'hitch' ? -1 : 1 };
         a.hr = altAt(D, tr) + a.off;
         a.xg = xAt(D, ex, tg); a.xr = xAt(D, ex, tr);
@@ -1048,6 +1075,13 @@
         at('dg1', dg.t + 1.0, () => { SFX.bark(); SFX.bark(0.15); this.say(dg.i, '¡mi zapatilla!', 1.4, true); });
         at('dg2', dg.t + 1.6, () => { this.say(dg.i, '¡VOLVÉ!', 1.3, true); this.comment(`Un perro le robó la zapatilla a ${N(dg.i)}. Hoy no es su día.`, 3); });
       }
+      this.scripts.forEach((s, i) => {
+        if (s.malf === 'laundry') at('cr' + i, s.tland - 1.1, () => {
+          this.focusOn({ who: [i], pts: [[s.xLand - 4, 0], [s.xLand + 4, 0]], dur: 4.6, slow: 0.4, prio: 6 });
+          SFX.slide(); this.say(i, '¡AAAAAAAH!', 1.4, true);
+          this.comment(`${N(i)} sigue cayendo con la ropa sucia… ¡cuidado abajo!`, 5);
+        });
+      });
       const sd = ex.showdown;
       if (sd) {
         at('sd0', sd.t0, () => {
@@ -1107,15 +1141,19 @@
             this.say(i, pick(LINES[s.malf]), 1.4, true);
             this.focusOn({ who: [i], dur: 1.9, slow: 0.45, prio: 4 });
             this.comment({
-              laundry: `${N(i)} abrió la mochila equivocada: ¡es la ropa sucia!`,
+              laundry: `${N(i)} abrió la mochila equivocada: ¡es la ropa sucia! Y no hay reserva…`,
               tangle: `${N(i)} armó un nudo marinero con el paracaídas.`,
               tiny: `El paracaídas de ${N(i)} es… talle infantil.`,
             }[s.malf], 4);
             break;
           case 'open':
             Sound.noise(0.35, { ftype: 'lowpass', freq: 450, q: 0.8, vol: 0.4 });
-            if (s.malf) {
-              if (s.malf === 'tangle' || s.malf === 'tiny') this.debris.push({ kind: s.malf, color: l.color, x: p.x, h: p.h + 3, vx: rnd(-3, 3), vh: 6, rot: 0, vr: rnd(-3, 3), life: 4 });
+            if (s.malf === 'tiny') {
+              this.say(i, pick(LINES.tiny), 1.6, true);
+              this.focusOn({ who: [i], dur: 1.9, slow: 0.5, prio: 4 });
+              this.comment(`El paracaídas de ${N(i)} es… talle infantil. Baja como una piedra.`, 4);
+            } else if (s.malf) {
+              if (s.malf === 'tangle') this.debris.push({ kind: s.malf, color: l.color, x: p.x, h: p.h + 3, vx: rnd(-3, 3), vh: 6, rot: 0, vr: rnd(-3, 3), life: 4 });
               this.say(i, pick(LINES.reserve), 1.4, true);
               this.comment(`Reserva abierta. ${N(i)} respira de nuevo.`, 2);
             }
@@ -1153,7 +1191,8 @@
       // charla (en el mano a mano, silencio)
       if (!sd || t < sd.t0) this.scripts.forEach((s, i) => {
         const ph = phaseAt(s, t);
-        if (ph === 'canopy' && Math.random() < dt * 0.1) this.say(i, pick(LINES.calm), 1.8);
+        if (ph === 'canopy' && Math.random() < dt * 0.1) this.say(i, pick(s.malf === 'tiny' ? ['¡más despacio!', '¡aaah!', 'esto es muy rápido'] : LINES.calm), 1.8);
+        if (ph === 'fail' && s.malf === 'laundry' && Math.random() < dt * 0.35) this.say(i, pick(['¿alguien tiene un paracaídas?', '¡esto no es lo que pedí!', '🧦🧦🧦', '¡mamáaa!', 'un calzoncillo no frena']), 1.4);
         if (ph === 'free' && Math.random() < dt * 0.15) this.say(i, pick(s.free === 'sit' ? LINES.sit : LINES.free), 1.2);
       });
     }
@@ -1186,6 +1225,12 @@
           Sound.tone(160, 0.9, { type: 'sawtooth', vol: 0.07, slide: 105, when: 0.15 });
           this.later(() => this.say(i, pick(LINES.cow), 1.6, true), 300); look();
           this.comment(`${N} cayó arriba de la vaca. La vaca no está contenta.`, 3);
+          break;
+        case 'crater':
+          Sound.bang(); Sound.thud();
+          this.burst(p.x, 0.2, 45, '#8a6a3f', 9);
+          this.later(() => this.say(i, pick(['estoy bien 👍', 'mmmf', '¿ya llegamos?', 'pedí reserva y me dieron medias']), 2, true), 700);
+          this.comment(`${N} aterrizó de cabeza. Lo bueno: la ropa sucia llegó con él.`, 4);
           break;
         default: {
           Sound.thud();
@@ -1325,6 +1370,7 @@
         case 'carried': return { ...HANG, legs: KICK, mouth: 'o' };
         case 'canopy': {
           const left = s.tland - t, g = ex.goose, tg = ex.tangle;
+          if (s.malf === 'tiny') return { ...HANG, legs: KICK, arms: [[2.75, 2.95], [2.45, 2.8]], mouth: 'o', flap: true };
           if (fx.dizzyUntil && t < fx.dizzyUntil) return { ...HANG, dizzy: true, rot: 0.3 * Math.sin(tm * 6) };
           if (tg && (tg.a === i || tg.b === i) && t > tg.t0 && t < tg.t0 + tg.dur) return { ...HANG, legs: KICK, arms: FLAIL(Math.sin(tm * 14) * 0.6), mouth: 'o' };
           const A = ex.attach;
@@ -1357,6 +1403,7 @@
           return { rot: Math.PI / 2, flip: dir < 0, legs: [[-0.3 + f, -0.6], [-0.1 - f, -0.5]], arms: [[-2.6 + f, -2.9], [-2.3 - f, -2.6]], snap: true, mouth: 'o', dizzy: u > 1.6 };
         }
         case 'tree': return { rot: 0.12 * Math.sin(tm * 2), legs: [[0.15 * Math.sin(tm * 3), 0.05], [-0.1, -0.05]], arms: [[2.75, 2.95], [2.45, 2.8]], mouth: 'smile' };
+        case 'crater': return { rot: Math.PI, legs: [[0.5 * Math.sin(tm * 11), 0.3], [-0.5 * Math.sin(tm * 11), 0.2]], arms: [[0.4, 0.2], [-0.4, -0.2]], snap: true, sink: this.fs * 0.42, mouth: 'o' };
         case 'pool': return u < 1.6 ? { ...STAND, arms: [[2.6 + w * 2, 2.9], [-2.6 + w * 2, -2.9]], mouth: 'o', snap: true, sink: this.fs * 0.45 } : { ...STAND, arms: [[1.8, 1.6], [-1.8, -1.6]], snap: true, sink: this.fs * 0.4 };
         case 'house': return { ...SIT, arms: [[2.6 + w, 2.9 + w], [-0.6, -0.4]] };
         case 'cow': return { rot: 0, legs: [[1.0, 0.5], [0.85, 0.45]], arms: [[2.8 + 0.5 * Math.sin(tm * 12), 3.0], [1.2, 1.0]], snap: true, mouth: 'grin' };
@@ -1527,6 +1574,15 @@
           const y0 = this.sy(0), ck = Math.max(k, fs / 5);
           drawCow(c, x, y0, ck, this.time, run, u < 1.5 ? -1 : 1);
           G = drawGuy(c, x + 0.3 * ck * (u < 1.5 ? 1 : -1), y0 - 2.9 * ck - (run ? Math.abs(Math.sin(this.time * 16)) * 0.5 * ck : 0), fs, { ...base, ...P, snap: true });
+        } else if (s.style === 'crater') {
+          const y0 = this.sy(0);
+          c.fillStyle = '#4a321c'; c.beginPath(); c.ellipse(x, y0, fs * 0.42, fs * 0.1, 0, 0, Math.PI * 2); c.fill();
+          c.save(); c.beginPath(); c.rect(0, 0, this.W, y0 + 1); c.clip();
+          G = drawGuy(c, x, y0, fs, { ...base, ...P });
+          c.restore();
+          c.fillStyle = '#8a6a3f';
+          for (const sd of [-1, 1]) { c.beginPath(); c.ellipse(x + sd * fs * 0.42, y0, fs * 0.2, fs * 0.11, 0, Math.PI, Math.PI * 2); c.fill(); }
+          [['sock', -0.9], ['undies', 0.85], ['shirt', 1.4]].forEach(([kd, o]) => this.drawDebris(c, { kind: kd, x: s.xLand + o * fs / k, h: 0.25, rot: o, life: 1 }));
         } else if (s.style === 'pool') {
           const y0 = this.sy(0);
           c.save(); c.beginPath(); c.rect(0, 0, this.W, y0 + 1); c.clip();
@@ -1543,11 +1599,11 @@
           const u = t - s.tland, away = Math.sign(s.xLand) || 1;
           if (s.gear === 'chute') {
             if (s.style === 'drag' && u < slideDur(s)) {
-              drawCanopy(c, [x + away * fs * 0.4, gy - fs * 0.15], fs, { color: s.malf ? '#f1eff8' : l.color, tilt: away * 1.35, open: 1 });
+              drawCanopy(c, [x + away * fs * 0.4, gy - fs * 0.15], fs, { color: s.malf === 'tangle' ? '#f1eff8' : l.color, tilt: away * 1.35, open: 1 });
             } else {
               const q = clamp(u / 0.9, 0, 1);
               const hx = x + away * fs * (0.6 + 0.5 * q);
-              c.fillStyle = s.malf ? '#f1eff8' : l.color;
+              c.fillStyle = s.malf === 'tangle' ? '#f1eff8' : l.color;
               c.beginPath(); c.ellipse(hx, gy - fs * 0.05, fs * (0.55 + 0.25 * q), fs * (0.6 * (1 - q) + 0.16), 0, Math.PI, Math.PI * 2); c.fill();
               c.fillStyle = 'rgba(255,255,255,.4)';
               c.beginPath(); c.ellipse(hx, gy - fs * 0.05, fs * (0.3 + 0.15 * q), fs * (0.4 * (1 - q) + 0.09), 0, Math.PI, Math.PI * 2); c.fill();
@@ -1581,7 +1637,8 @@
         if (ph === 'open' || ph === 'canopy' || ph === 'carried') {
           const open = ph === 'open' ? clamp((t - s.tEff) / OPEN, 0, 1) : 1;
           if (s.gear === 'umbrella') top = drawUmbrella(c, G.hands[0], fs, l.color, tilt * 0.6);
-          else top = drawCanopy(c, G.sh, fs, { color: s.malf ? '#f1eff8' : l.color, stripe: s.malf ? l.color : null, tilt, open: 1 - (1 - open) ** 3 });
+          else if (s.malf === 'tiny') top = drawCanopy(c, G.sh, fs, { color: l.color, tilt: tilt + 0.3 * Math.sin(this.time * 7), open: 1 - (1 - open) ** 3, scale: 0.42 });
+          else top = drawCanopy(c, G.sh, fs, { color: s.malf === 'tangle' ? '#f1eff8' : l.color, stripe: s.malf === 'tangle' ? l.color : null, tilt, open: 1 - (1 - open) ** 3 });
         }
         if (fx.flash && this.time - fx.flash < 0.25) {
           c.fillStyle = `rgba(255,255,255,${1 - (this.time - fx.flash) / 0.25})`;
@@ -1591,7 +1648,7 @@
       }
       this.geo[i] = { feet: G.feet, head: G.head, top, HR: G.HR, sh: G.sh };
       // etiqueta
-      let ly = G.head[1] - G.HR - 6;
+      let ly = s.style === 'crater' && ph === 'landed' ? this.sy(0) - fs * 0.95 : G.head[1] - G.HR - 6;
       if (top) ly = Math.min(ly, top[1] - 8);
       else if (ph === 'fail') ly = Math.min(ly, G.sh[1] - fs * 1.75);
       const gs = ex.goose;
