@@ -8,8 +8,9 @@
   const { Store, Sound, Confetti, Games, util } = window.Selector;
 
   /* ---------- Guion de la carrera (en unidades de distancia, 0 → META) ---------- */
-  const META = 1000;
-  const VALLAS = [180, 310, 440, 570, 700, 830];
+  const META = 2600;
+  const VALLAS = Array.from({ length: 18 }, (_, k) => 200 + k * 134);
+  const VIEW = 650;            // cuánta pista entra en pantalla: la cámara acompaña a los de adelante
   const SALTO = 56;            // distancia que cubre un salto (28 antes y 28 después de la valla)
   const COUNTDOWN = 2.4;       // segundos de "3, 2, 1"
 
@@ -32,11 +33,11 @@
       if (k === VALLAS.length) break;
 
       const r = Math.random();
-      if (r < 0.72) {                              // salta limpio
+      if (r < 0.8) {                               // salta limpio
         const d2 = SALTO / v;
         segs.push({ type: 'jump', t0: t, t1: t + d2, x0: x, x1: x + SALTO });
         t += d2; x += SALTO;
-      } else if (r < 0.87) {                       // la toca, tropieza y la tira
+      } else if (r < 0.92) {                       // la toca, tropieza y la tira
         const d2 = SALTO / (v * 0.55);
         knocks.push({ k, t: t + d2 * 0.4 });
         segs.push({ type: 'stumble', t0: t, t1: t + d2, x0: x, x1: x + SALTO });
@@ -45,7 +46,7 @@
         knocks.push({ k, t: t + 0.12 });
         segs.push({ type: 'fall', t0: t, t1: t + 0.38, x0: x, x1: x + 40 });
         t += 0.38; x += 40;
-        if (Math.random() < 0.22) {                // …y queda en el camino
+        if (Math.random() < 0.15) {                // …y queda en el camino
           segs.push({ type: 'out', t0: t, t1: Infinity, x0: x, x1: x });
           out = true;
           break;
@@ -333,7 +334,7 @@
       this.winner = this.lanes[idx];
       this.scripts = makeRace(this.lanes.length, idx);
       this.lastSeg = this.lanes.map(() => -1);
-      this.t = 0; this.cd = 0; this.winnerCrossed = false;
+      this.t = 0; this.cd = 0; this.winnerCrossed = false; this.camD = 0;
       this.state = 'countdown';
       this.beeps = 0;
       this.updateUI();
@@ -428,7 +429,20 @@
       }
       this.draw();
     }
-    xFor(d) { return this.startX + (d / META) * (this.finishX - this.startX); }
+    xFor(d) { return this.startX + (d - (this.camD || 0)) * this.pxu; }
+    get pxu() { return (this.finishX - this.startX) / VIEW; }
+
+    /** La cámara avanza con el primero que siga corriendo (nunca vuelve atrás). */
+    updateCamera() {
+      if (!this.scripts || this.state === 'ready' || this.state === 'countdown') { this.camD = 0; return; }
+      let lead = 0;
+      for (const sc of this.scripts) {
+        const { seg, p } = segAt(sc, this.t);
+        if (['fall', 'down', 'out', 'getup'].includes(seg.type)) continue;
+        lead = Math.max(lead, seg.x0 + (seg.x1 - seg.x0) * p);
+      }
+      this.camD = Math.max(this.camD || 0, Math.min(lead - VIEW * 0.72, META - VIEW));
+    }
 
     /* ---------- Bucle ---------- */
     frame(t) {
@@ -447,6 +461,7 @@
         const wi = this.lanes.indexOf(this.winner);
         if (this.state === 'racing' && !this.winnerCrossed && wi >= 0 && this.t >= this.scripts[wi].finish) this.onWinnerCross();
       }
+      this.updateCamera();
       this.draw();
     }
 
@@ -476,7 +491,9 @@
       sg.addColorStop(0, '#2a1650'); sg.addColorStop(1, '#3a1d63');
       c.fillStyle = sg; c.fillRect(0, 0, W, this.standsH);
       const shirts = ['#ff4d8d', '#ffb020', '#3d8bff', '#8b5cf6', '#10d9a0', '#ff6b35', '#22c3ee', '#f472b6', '#ffffff'];
-      for (const p of this.crowd) {
+      const shift = (this.camD || 0) * this.pxu * 0.6;
+      for (const p0 of this.crowd) {
+        const p = { ...p0, x: (((p0.x - shift) % W) + W) % W };
         const b = Math.sin(this.time * 11 + p.ph) * 2.2 * excited;
         c.fillStyle = shirts[p.c];
         c.beginPath(); c.arc(p.x, p.y + 6 - b, 5.5, Math.PI, 0); c.fill();
@@ -497,7 +514,7 @@
       for (let i = 0; i < n; i++) {
         const y0 = this.trackTop + i * laneH;
         const lane = this.lanes[i];
-        if (lane) { c.fillStyle = hexA(lane.color, 0.1); c.fillRect(this.startX, y0, this.finishX - this.startX, laneH); }
+        if (lane) { c.fillStyle = hexA(lane.color, 0.1); c.fillRect(this.startX, y0, W - this.startX, laneH); }
         c.fillStyle = 'rgba(255,255,255,.55)';
         c.fillRect(0, y0, W, 1.5);
       }
@@ -506,24 +523,32 @@
       // zona de nombres
       c.fillStyle = 'rgba(20,8,40,.55)';
       c.fillRect(0, this.trackTop, this.labelW, this.trackBot - this.trackTop);
-      // largada
-      c.fillStyle = 'rgba(255,255,255,.9)';
-      c.fillRect(this.startX - 2, this.trackTop, 3, this.trackBot - this.trackTop);
-      // meta a cuadros
-      const sq = Math.max(4, Math.min(7, laneH / 3));
-      for (let y = this.trackTop, r = 0; y < this.trackBot; y += sq, r++) {
-        for (let k = 0; k < 2; k++) {
-          c.fillStyle = (r + k) % 2 ? '#111' : '#fff';
-          c.fillRect(this.finishX + k * sq - sq, y, sq, Math.min(sq, this.trackBot - y));
-        }
+      // marcas cada 200 (dan sensación de avance)
+      c.fillStyle = 'rgba(255,255,255,.18)';
+      for (let d = Math.ceil((this.camD || 0) / 200) * 200; this.xFor(d) < W; d += 200) {
+        const x = this.xFor(d);
+        if (x > this.startX + 4) c.fillRect(x - 1, this.trackTop, 2, this.trackBot - this.trackTop);
       }
-      // cartel de META
-      c.font = `700 ${Math.max(11, Math.min(16, this.standsH * 0.2))}px Fredoka, Nunito, sans-serif`;
-      c.textAlign = 'center'; c.textBaseline = 'middle';
-      const bw = 58, bh = Math.max(18, this.standsH * 0.26);
-      c.fillStyle = '#ffd34d';
-      c.beginPath(); c.roundRect ? c.roundRect(this.finishX - bw / 2, this.standsH - bh - 4, bw, bh, 6) : c.rect(this.finishX - bw / 2, this.standsH - bh - 4, bw, bh); c.fill();
-      c.fillStyle = '#3b0820'; c.fillText('META', this.finishX, this.standsH - bh / 2 - 4);
+      // largada
+      const sx = this.xFor(0);
+      if (sx >= this.startX - 2) { c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(sx - 2, this.trackTop, 3, this.trackBot - this.trackTop); }
+      // meta a cuadros
+      const fx = this.xFor(META);
+      const sq = Math.max(4, Math.min(7, laneH / 3));
+      if (fx < W + sq * 2) {
+        for (let y = this.trackTop, r = 0; y < this.trackBot; y += sq, r++) {
+          for (let k = 0; k < 2; k++) {
+            c.fillStyle = (r + k) % 2 ? '#111' : '#fff';
+            c.fillRect(fx + k * sq - sq, y, sq, Math.min(sq, this.trackBot - y));
+          }
+        }
+        c.font = `700 ${Math.max(11, Math.min(16, this.standsH * 0.2))}px Fredoka, Nunito, sans-serif`;
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        const bw = 58, bh = Math.max(18, this.standsH * 0.26);
+        c.fillStyle = '#ffd34d';
+        c.beginPath(); c.roundRect ? c.roundRect(fx - bw / 2, this.standsH - bh - 4, bw, bh, 6) : c.rect(fx - bw / 2, this.standsH - bh - 4, bw, bh); c.fill();
+        c.fillStyle = '#3b0820'; c.fillText('META', fx, this.standsH - bh / 2 - 4);
+      }
 
       if (!this.lanes.length) return;
       const s = Math.min(64, laneH * 0.8);
@@ -541,9 +566,11 @@
 
         // vallas
         for (let k = 0; k < VALLAS.length; k++) {
+          const hx = this.xFor(VALLAS[k]);
+          if (hx < this.startX || hx > W + 20) continue;
           const knock = sc && sc.knocks.find(q => q.k === k);
           const kp = knock ? Math.max(0, Math.min(1, (t - knock.t) / 0.25)) : 0;
-          this.drawHurdle(c, this.xFor(VALLAS[k]), ground, s, kp);
+          this.drawHurdle(c, hx, ground, s, kp);
         }
 
         // nombre
@@ -572,8 +599,17 @@
           if (type === 'out') alpha = 0.7;
           if (type === 'celebrate') lift = Math.abs(Math.sin(this.time * 8)) * s * 0.12;
         }
-        drawRunner(c, this.xFor(d), ground, s, { type, phase, tilt, lift, alpha, time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        const rx = this.xFor(d);
+        if (rx < this.startX + s * 0.15) {
+          // quedó atrás, fuera de cuadro: flechita en su andarivel
+          const ay = y0 + laneH / 2;
+          c.fillStyle = lane.color; c.globalAlpha = 0.85;
+          c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
+          c.globalAlpha = 1;
+        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
+
+      this.drawMinimap(c, t);
 
       // cuenta regresiva
       if (this.state === 'countdown' || (this.state === 'racing' && this.t < 0.6)) {
@@ -591,6 +627,26 @@
         c.fillText(txt, W / 2, (this.trackTop + this.trackBot) / 2);
         c.restore();
       }
+    }
+
+    /** Barrita arriba con dónde va cada uno en toda la pista. */
+    drawMinimap(c, t) {
+      const x0 = this.startX, x1 = this.finishX, y = Math.max(12, this.standsH * 0.2), h = 6;
+      c.save();
+      c.fillStyle = 'rgba(10,4,30,.6)';
+      c.beginPath(); c.roundRect ? c.roundRect(x0 - 10, y - 10, x1 - x0 + 20, 20, 10) : c.rect(x0 - 10, y - 10, x1 - x0 + 20, 20); c.fill();
+      c.fillStyle = 'rgba(255,255,255,.25)'; c.fillRect(x0, y - h / 2, x1 - x0, h);
+      c.fillStyle = 'rgba(255,255,255,.16)';
+      c.fillRect(x0 + ((this.camD || 0) / META) * (x1 - x0), y - 8, (VIEW / META) * (x1 - x0), 16);
+      c.fillStyle = '#ffd34d'; c.fillRect(x1 - 2, y - 8, 4, 16);
+      this.lanes.forEach((lane, i) => {
+        let d = 0;
+        const sc = this.scripts && this.scripts[i];
+        if (sc && t > 0) { const { seg, p } = segAt(sc, t); d = Math.min(META, seg.x0 + (seg.x1 - seg.x0) * p); }
+        c.fillStyle = lane.color; c.strokeStyle = '#1b0e38'; c.lineWidth = 1.5;
+        c.beginPath(); c.arc(x0 + (d / META) * (x1 - x0), y, 5, 0, Math.PI * 2); c.fill(); c.stroke();
+      });
+      c.restore();
     }
 
     drawHurdle(c, x, ground, s, knocked) {

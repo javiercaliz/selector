@@ -49,3 +49,5 @@ Selector.Games.register({
 2. Sortear con `Selector.Store.pool()` + `Selector.util.rand(n)` y guardar el resultado con
    `Selector.Store.recordWin(id, 'Carrera')`.
 3. Agregar el `<script>` en `index.html` (antes de `app.js`) y quitarlo de la lista `SOON` en `app.js`.
+
+Al cambiar CSS o JS, subir el `?v=` de los links en `index.html` para que los navegadores no usen la versión guardada.

@@ -11,8 +11,8 @@
   const { Store, Sound, Confetti, Games, util } = window.Selector;
 
   /* ---------- Pista (en metros, 0 → META) ---------- */
-  const META = 360;
-  const BUMPS = [78, 152, 226, 296];   // crestas de los saltos
+  const META = 740;
+  const BUMPS = [78, 152, 226, 300, 374, 448, 522, 596, 668];   // crestas de los saltos
   const UP = 5, DOWN = 4, BUMP_H = 0.8;
   const JUMP = 12;
   const COUNTDOWN = 2.4;
@@ -59,7 +59,7 @@
       segs.push({ type: 'fall', t0: t, t1: t + 0.8, x0: z, x1: z + 10, dir, ...extra });
       t += 0.8; z += 10;
     }
-    if (Math.random() < 0.18) {
+    if (Math.random() < 0.14) {
       segs.push({ type: 'out', t0: t, t1: Infinity, x0: z, x1: z, dir, pose });
       return { t, z, out: true };
     }
@@ -93,11 +93,11 @@
       if (k === rest.length) break;
 
       const r = Math.random();
-      if (r < 0.6) {
+      if (r < 0.66) {
         const d2 = JUMP / v;
         segs.push({ type: 'jump', t0: t, t1: t + d2, x0: z, x1: z + JUMP });
         t += d2; z += JUMP;
-      } else if (r < 0.74) {
+      } else if (r < 0.82) {
         const d2 = JUMP / (v * 0.6);
         segs.push({ type: 'wobble', t0: t, t1: t + d2, x0: z, x1: z + JUMP });
         t += d2; z += JUMP;
@@ -158,12 +158,10 @@
 
   /** Accidentes de la pista: animal que cruza, muñeco de nieve y atajo por el bosque. */
   function addEvents(scripts, latFn) {
-    const ex = {}, busy = new Set();
+    const ex = { animals: [], snowmen: [], forests: [] }, busy = new Set();
     const kinds = [];
-    if (Math.random() < 0.7) kinds.push('animal');
-    if (Math.random() < 0.6) kinds.push('snowman');
-    if (Math.random() < 0.55) kinds.push('forest');
-    const times = kinds.map(() => rnd(2.4, 8.5)).sort((a, b) => a - b);
+    for (const [kind, n] of [['animal', 2], ['snowman', 2], ['forest', 2]]) for (let k = 0; k < n; k++) if (Math.random() < (k ? 0.45 : 0.85)) kinds.push(kind);
+    const times = kinds.map(() => rnd(2.4, 21)).sort((a, b) => a - b);
     for (let k = 1; k < times.length; k++) if (times[k] - times[k - 1] < 1.4) times[k] = times[k - 1] + 1.4;
     kinds.sort(() => Math.random() - 0.5).forEach((kind, k) => {
       const tc = times[k];
@@ -178,7 +176,7 @@
         sc.segs.push({ type: 'forest', t0: tc, t1: tc + dur, x0: z, x1: z + D, side: lat === 0 ? sign() : Math.sign(lat) });
         sc.snowyAt = tc + dur * 0.5;
         runFrom(sc, tc + dur, z + D);
-        ex.forest = { i: c.i, tc };
+        ex.forests.push({ i: c.i, tc });
         return;
       }
       const c = pickRacer(scripts, tc, 14, busy);
@@ -187,11 +185,12 @@
       const x = latFn(c.i, c.z);
       if (kind === 'animal') {
         const crashes = Math.random() < 0.5;
-        ex.animal = { kind: pick(['penguin', 'goat', 'dog']), z: c.z, x, tc, dir: sign(), crash: crashes, i: c.i };
+        const a = { kind: pick(['penguin', 'goat', 'dog']), z: c.z, x, tc, dir: sign(), crash: crashes, i: c.i };
+        ex.animals.push(a);
         if (crashes) crashAt(scripts[c.i], tc, 'fall', { cause: 'animal' });
-        else scripts[c.i].dodge = { tc, side: -ex.animal.dir };
+        else scripts[c.i].dodge = { tc, side: -a.dir };
       } else {
-        ex.snowman = { x, z: c.z, tc, i: c.i };
+        ex.snowmen.push({ x, z: c.z, tc, i: c.i });
         crashAt(scripts[c.i], tc, 'fall', { cause: 'snowman' });
         scripts[c.i].carrotAt = tc + 0.25;
       }
@@ -1017,7 +1016,7 @@
       this.t = 0; this.cd = 0; this.ts = 1; this.slowmoShown = false;
       this.winnerCrossed = false;
       this.parts = []; this.debris = []; this.splat = null; this.shakeUntil = 0; this.lensDone = false;
-      this.animalHit = false; this.snowmanHit = false; this.leader = -1; this.lastMock = 0;
+      this.leader = -1; this.lastMock = 0;
       this.camZ = this.L0; this.camX = 0; this.camV = 0;
       this.state = 'countdown';
       this.beeps = 0;
@@ -1280,9 +1279,9 @@
       this.prevZ = this.states.map(s => s.z);
 
       // animal y muñeco de nieve
-      const a = ex.animal;
-      if (a && !this.animalHit && this.t >= a.tc) {
-        this.animalHit = true;
+      for (const a of ex.animals || []) {
+        if (a.hit || this.t < a.tc) continue;
+        a.hit = true;
         const st = this.states[a.i];
         if (a.kind === 'penguin') { Sound.tone(1100, 0.08, { type: 'square', vol: 0.05, slide: 1500 }); Sound.tone(1300, 0.1, { type: 'square', vol: 0.05, slide: 900, when: 0.1 }); }
         else if (a.kind === 'goat') [0, 0.08, 0.16, 0.24].forEach((w, k) => Sound.tone(k % 2 ? 360 : 400, 0.1, { type: 'sawtooth', vol: 0.05, when: w }));
@@ -1290,9 +1289,9 @@
         if (!a.crash && this.near(st, 60)) this.say(a.i, pick(LINES.dodge), 1.3, true);
         if (a.crash) this.puff({ x: a.x, z: a.z, h: 0.3 }, 20, 1);
       }
-      const sm = ex.snowman;
-      if (sm && !this.snowmanHit && this.t >= sm.tc) {
-        this.snowmanHit = true;
+      for (const sm of ex.snowmen || []) {
+        if (sm.hit || this.t < sm.tc) continue;
+        sm.hit = true;
         Sound.thud();
         this.puff({ x: sm.x, z: sm.z, h: 0.8 }, 50, 1.8);
         const base = { x: sm.x, z: sm.z, life: 2.6 };
@@ -1463,16 +1462,16 @@
       items.push({ d: this.camZ - META + 0.4, f: () => this.drawArch(META - 0.4, 'META', true) });
       const t = this.state === 'ready' || this.state === 'countdown' ? 0 : this.t;
       const ex = this.extras || {};
-      if (ex.animal && t > 0) {
-        const a = ex.animal, ax = this.animalX(a, t);
+      if (t > 0) for (const a of ex.animals || []) {
+        const ax = this.animalX(a, t);
         const d = this.camZ - a.z;
         if (Math.abs(ax) < CW + 7 && d > 0.8 && d < FAR) items.push({ d: d + 0.3, f: () => {
           const p = this.proj(ax, a.z, elev(a.z));
           drawAnimal(c, a.kind, p.x, p.y, p.k, a.dir, this.time * (a.kind === 'penguin' ? 9 : 12), a.crash && t >= a.tc && t < a.tc + 1.8, this.time);
         } });
       }
-      if (ex.snowman) {
-        const sm = ex.snowman, d = this.camZ - sm.z;
+      for (const sm of ex.snowmen || []) {
+        const d = this.camZ - sm.z;
         if (d > 0.8 && d < FAR) items.push({ d: d + 0.3, f: () => {
           const p = this.proj(sm.x, sm.z, elev(sm.z));
           c.save(); c.globalAlpha = this.fog(d); drawSnowman(c, p.x, p.y, p.k, t >= sm.tc); c.restore();
