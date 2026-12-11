@@ -18,13 +18,14 @@
 
   /** Genera la carrera de una persona como una lista de tramos {type, t0, t1, x0, x1}. */
   function makeScript() {
-    const segs = [];
-    let t = rnd(0.08, 0.35), x = 0;
-    segs.push({ type: 'ready', t0: 0, t1: t, x0: 0, x1: 0 });
-    const base = rnd(100, 122);
+    const t = rnd(0.08, 0.35);
+    return runFrom([{ type: 'ready', t0: 0, t1: t, x0: 0, x1: 0 }], [], t, 0, rnd(100, 122), 0);
+  }
+
+  /** Sigue la carrera desde (t, x), empezando por la valla `k0`, y arma el guion completo. */
+  function runFrom(segs, knocks, t, x, base, k0) {
     let out = false;
-    const knocks = [];
-    for (let k = 0; k <= VALLAS.length; k++) {
+    for (let k = k0; k <= VALLAS.length; k++) {
       const target = k < VALLAS.length ? VALLAS[k] - SALTO / 2 : META;
       const v = base * rnd(0.88, 1.12);
       const d = (target - x) / v;
@@ -63,7 +64,7 @@
       segs.push({ type: 'cooldown', t0: t, t1: t + 0.9, x0: META, x1: META + 45 });
       segs.push({ type: 'celebrate', t0: t + 0.9, t1: Infinity, x0: META + 45, x1: META + 45 });
     }
-    return { segs, finish, knocks, out };
+    return { segs, finish, knocks, out, base };
   }
 
   /* ---------- Boleadoras ---------- */
@@ -100,7 +101,76 @@
   const tieUp = (sc, th) => interrupt(sc, th, [['bolafall', 0.4, 14], ['tied', rnd(1.4, 2.6), 0], ['getup', 0.45, 0]]) != null;
 
   const DOWN_TYPES = ['fall', 'down', 'out', 'getup', 'bolafall', 'tied', 'blast', 'burnt'];
+  /** Dónde va a estar la cámara en `t` (igual que updateCamera: sigue al primero y nunca vuelve atrás). */
+  function camAt(scripts, t) {
+    let cam = 0;
+    for (let u = 0; u <= t + 1e-6; u += 0.2) cam = Math.max(cam, Math.min(leadAt(scripts, u) - VIEW * 0.72, META - VIEW));
+    return Math.max(cam, Math.min(leadAt(scripts, t) - VIEW * 0.72, META - VIEW));
+  }
   const leadAt = (scripts, t) => { let lead = 0; for (const s of scripts) { const q = posAt(s, t); if (!DOWN_TYPES.includes(q.seg.type)) lead = Math.max(lead, q.d); } return lead; };
+
+  /* ---------- Taxi ---------- */
+  const HAIL = 1.1;            // segundos con la mano levantada mientras llega el taxi
+  const HOP = 0.45;            // segundos para bajarse
+
+  /** El que va muy atrás para un taxi en `th`, viaja `dist` y sigue corriendo desde donde lo deja. */
+  function taxiRide(sc, th, dist) {
+    const k = sc.segs.findIndex(s => th >= s.t0 && th < s.t1);
+    const seg = sc.segs[k];
+    if (!seg || (seg.type !== 'run' && seg.type !== 'out')) return null;
+    const segs = sc.segs.slice(0, k);
+    let t = th, xh;
+    if (seg.type === 'run') {
+      xh = seg.x0 + (seg.x1 - seg.x0) * ((th - seg.t0) / (seg.t1 - seg.t0));
+      segs.push({ ...seg, t1: th, x1: xh });
+    } else {                                       // estaba tirado en el camino: se levanta y para un taxi
+      xh = seg.x0;
+      segs.push({ type: 'down', t0: seg.t0, t1: th, x0: xh, x1: xh });
+      segs.push({ type: 'getup', t0: t, t1: t + 0.45, x0: xh, x1: xh });
+      t += 0.45;
+    }
+    let xl = xh + dist;
+    let kn = VALLAS.findIndex(v => v - SALTO / 2 >= xl);
+    if (kn === -1) kn = VALLAS.length;
+    if (kn > 0 && xl < VALLAS[kn - 1] + SALTO / 2 + 6) xl = VALLAS[kn - 1] + SALTO / 2 + 6;
+    if (kn < VALLAS.length && xl > VALLAS[kn] - SALTO / 2 - 6) return null;
+    if (xl > META - 120) return null;
+    const r0 = t + HAIL, ride = (xl - xh) / rnd(400, 480);
+    segs.push({ type: 'hail', t0: t, t1: r0, x0: xh, x1: xh });
+    segs.push({ type: 'taxi', t0: r0, t1: r0 + ride, x0: xh, x1: xl });
+    segs.push({ type: 'hopout', t0: r0 + ride, t1: r0 + ride + HOP, x0: xl, x1: xl });
+    const knocks = sc.knocks.filter(q => q.t < th);
+    VALLAS.forEach((v, kk) => { if (v > xh && v < xl) knocks.push({ k: kk, t: r0 + ride * (v - xh) / (xl - xh) }); });
+    Object.assign(sc, runFrom(segs, knocks, r0 + ride + HOP, xl, sc.base, kn));
+    return { th, t: t, r0, r1: r0 + ride, xh, xl };
+  }
+
+  /** A veces el que viene último (o quedó tirado) se toma un taxi y avanza varios lugares. */
+  function addTaxi(scripts) {
+    const n = scripts.length;
+    if (n < 3 || Math.random() >= 0.65) return [];
+    const finishes = scripts.map(s => s.finish).filter(isFinite);
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 5;
+    const busy = [...(scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]), ...(scripts.meteors || []).flatMap(m => [m.tm - WARN, m.tm + 1.3])];
+    const involved = new Set([...(scripts.bolas || []).flatMap(e => [e.from, e.to]), ...(scripts.meteors || []).map(m => m.to)]);
+    for (let tries = 0; tries < 30; tries++) {
+      const th = rnd(5, end);
+      if (busy.some(b => Math.abs(b - th) < 2)) continue;
+      const pos = scripts.map(s => posAt(s, th));
+      const lead = leadAt(scripts, th);
+      // el último de todos (sin contar a los que ya llegaron)
+      let to = -1;
+      pos.forEach((q, i) => { if (q.d < META && (to < 0 || q.d < pos[to].d)) to = i; });
+      if (to < 0 || involved.has(to)) continue;
+      const gap = lead - pos[to].d;
+      if (gap < 200) continue;                        // bien atrás…
+      if (pos[to].d < camAt(scripts, th + HAIL) + 50) continue;   // …pero que se lo vea parando el taxi
+      const ev = taxiRide(scripts[to], th, rnd(gap * 0.9, gap + 220));
+      if (!ev) continue;
+      return [{ to, ...ev }];
+    }
+    return [];
+  }
 
   /* ---------- Meteorito ---------- */
   const WARN = 1.1;            // segundos de sombra creciendo antes del impacto
@@ -118,7 +188,7 @@
       if ((scripts.bolas || []).some(e => e.from === to || e.to === to)) continue;   // no le arruina la jugada a nadie
       const c = posAt(scripts[to], tm), w = posAt(scripts[to], tm - WARN);
       if (c.seg.type !== 'run' || w.seg.type !== 'run') continue;
-      if (c.d < leadAt(scripts, tm) - VIEW * 0.55) continue;
+      if (c.d < camAt(scripts, tm + 0.5) + 50) continue;
       const lie = rnd(1.6, 2.8);
       const x = interrupt(scripts[to], tm, [['blast', 0.85, 46], ['burnt', lie, 0], ['getup', 0.5, 0]]);
       if (x == null) continue;
@@ -144,7 +214,7 @@
       const a = posAt(scripts[from], tb - TWIRL), b = posAt(scripts[from], tb), c = posAt(scripts[to], th);
       if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
       if (Math.abs(b.d - c.d) > 260) continue;      // que estén cerca, así entran los dos en cuadro
-      if (Math.min(b.d, c.d) < leadAt(scripts, th) - VIEW * 0.6) continue;   // y que no queden fuera de la cámara
+      if (Math.min(b.d, c.d) < camAt(scripts, th) + 40) continue;   // y que no queden fuera de la cámara
       if (!tieUp(scripts[to], th)) continue;
       scripts[to].hitBy = from;
       events.push({ from, to, tb, th });
@@ -159,6 +229,7 @@
       const scripts = Array.from({ length: n }, makeScript);
       scripts.bolas = addBolas(scripts);
       scripts.meteors = addMeteor(scripts);
+      scripts.taxis = addTaxi(scripts);
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
@@ -175,7 +246,7 @@
     }
     if (!best) {                                       // salvaguarda (prácticamente imposible)
       best = Array.from({ length: n }, makeScript);
-      best.bolas = []; best.meteors = [];
+      best.bolas = []; best.meteors = []; best.taxis = [];
       const order = best.map((s, i) => [s.finish, i]).sort((a, b) => a[0] - b[0]);
       [best[winnerIdx], best[order[0][1]]] = [best[order[0][1]], best[winnerIdx]];
     }
@@ -206,6 +277,12 @@
         const w = Math.sin(time * 9) * 0.25;
         return { lean: 0, legs: [[0.12, 0.05], [-0.12, -0.05]], arms: [[2.6 + w, 2.9 + w], [-2.6 - w, -2.9 - w]] };
       }
+      case 'hail': {                               // parado, con la mano bien arriba haciendo seña
+        const w = Math.sin(time * 12) * 0.25;
+        return { lean: 0, legs: [[0.1, 0.05], [-0.1, -0.05]], arms: [[2.85 + w, 3.05 + w], [-0.3, -0.1]] };
+      }
+      case 'hopout':
+        return { lean: 0.05, legs: [[0.25, 0.1], [-0.2, -0.3]], arms: [[0.5, 0.9], [-0.5, -0.2]] };
       case 'blast':                                // brazos y piernas abiertos, volando
         return { lean: 0, legs: [[0.7, 0.9], [-0.7, -0.9]], arms: [[2.2, 2.5], [-2.2, -2.5]] };
       case 'bolafall': case 'tied': {             // piernas atadas, juntitas; los brazos se sacuden
@@ -305,6 +382,63 @@
         star(c, hx + Math.cos(a) * s * 0.2, hy - s * 0.12 + Math.sin(a) * s * 0.06, Math.max(2, s * 0.06), '#ffd34d');
       }
     }
+  }
+
+  /** Taxi amarillo de perfil, mirando a la derecha. */
+  function drawTaxi(c, x, ground, s, o) {
+    const L = s * 1.55, wr = s * 0.13, bodyH = s * 0.3, cabH = s * 0.24;
+    const yb = ground - wr * 0.9;                                   // parte de abajo de la carrocería
+    c.save();
+    c.fillStyle = 'rgba(0,0,0,.25)';
+    c.beginPath(); c.ellipse(x, ground, L * 0.55, s * 0.05, 0, 0, Math.PI * 2); c.fill();
+    // cabina
+    c.fillStyle = '#f5b800';
+    c.beginPath();
+    c.moveTo(x - L * 0.32, yb - bodyH); c.lineTo(x - L * 0.22, yb - bodyH - cabH);
+    c.lineTo(x + L * 0.12, yb - bodyH - cabH); c.lineTo(x + L * 0.26, yb - bodyH); c.closePath(); c.fill();
+    // ventanillas
+    c.fillStyle = '#9fd8f5';
+    c.beginPath();
+    c.moveTo(x - L * 0.27, yb - bodyH - 1); c.lineTo(x - L * 0.2, yb - bodyH - cabH * 0.82); c.lineTo(x - L * 0.06, yb - bodyH - cabH * 0.82); c.lineTo(x - L * 0.06, yb - bodyH - 1); c.closePath(); c.fill();
+    c.beginPath();
+    c.moveTo(x - L * 0.02, yb - bodyH - 1); c.lineTo(x - L * 0.02, yb - bodyH - cabH * 0.82); c.lineTo(x + L * 0.1, yb - bodyH - cabH * 0.82); c.lineTo(x + L * 0.2, yb - bodyH - 1); c.closePath(); c.fill();
+    // cabezas: chofer adelante y pasajero atrás
+    const hr = s * 0.065;
+    c.fillStyle = '#c98e62'; c.beginPath(); c.arc(x + L * 0.06, yb - bodyH - cabH * 0.42, hr, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#1b1b1b'; c.beginPath(); c.arc(x + L * 0.055, yb - bodyH - cabH * 0.5, hr * 0.95, Math.PI, Math.PI * 2); c.fill();
+    if (o.passenger) {
+      c.fillStyle = o.skin; c.beginPath(); c.arc(x - L * 0.13, yb - bodyH - cabH * 0.42, hr, 0, Math.PI * 2); c.fill();
+      c.fillStyle = o.hair; c.beginPath(); c.arc(x - L * 0.135, yb - bodyH - cabH * 0.5, hr * 0.95, Math.PI, Math.PI * 2); c.fill();
+    }
+    // carrocería
+    c.fillStyle = '#ffc61a';
+    c.beginPath(); c.roundRect ? c.roundRect(x - L / 2, yb - bodyH, L, bodyH, bodyH * 0.35) : c.rect(x - L / 2, yb - bodyH, L, bodyH); c.fill();
+    // franja a cuadros
+    const sq = Math.max(2, bodyH * 0.2), sy = yb - bodyH * 0.62;
+    for (let i = 0, xx = x - L * 0.42; xx < x + L * 0.42; xx += sq, i++) {
+      c.fillStyle = i % 2 ? '#111' : '#fff'; c.fillRect(xx, sy, sq, sq);
+      c.fillStyle = i % 2 ? '#fff' : '#111'; c.fillRect(xx, sy + sq, sq, sq);
+    }
+    // luces
+    c.fillStyle = '#fff6c2'; c.fillRect(x + L / 2 - 3, yb - bodyH * 0.85, 3, bodyH * 0.25);
+    c.fillStyle = '#ff3d3d'; c.fillRect(x - L / 2, yb - bodyH * 0.85, 3, bodyH * 0.25);
+    // cartelito TAXI
+    const sw = L * 0.22, sh = Math.max(6, s * 0.09), syy = yb - bodyH - cabH - sh;
+    c.fillStyle = '#222'; c.fillRect(x - L * 0.05 - sw / 2, syy, sw, sh);
+    c.fillStyle = '#ffd34d';
+    c.font = `800 ${Math.max(6, sh * 0.8)}px Nunito, sans-serif`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('TAXI', x - L * 0.05, syy + sh / 2 + 0.5);
+    // ruedas
+    for (const wx of [x - L * 0.3, x + L * 0.3]) {
+      c.fillStyle = '#1a1a1a'; c.beginPath(); c.arc(wx, ground - wr, wr, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#9a9aa8'; c.beginPath(); c.arc(wx, ground - wr, wr * 0.5, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#555'; c.lineWidth = Math.max(1, wr * 0.18);
+      c.beginPath();
+      for (let k = 0; k < 2; k++) { const a = o.wheel + k * Math.PI / 2; c.moveTo(wx - Math.cos(a) * wr * 0.5, ground - wr - Math.sin(a) * wr * 0.5); c.lineTo(wx + Math.cos(a) * wr * 0.5, ground - wr + Math.sin(a) * wr * 0.5); }
+      c.stroke();
+    }
+    c.restore();
   }
 
   function bolaBall(c, x, y, r) {
@@ -610,6 +744,19 @@
         else if (seg.type === 'stumble') Sound.clack(0.6);
         else if (seg.type === 'jump') Sound.tone(520 + i * 7, 0.06, { type: 'triangle', vol: 0.025, slide: 780 });
       });
+      for (const [k, tx] of (this.scripts.taxis || []).entries()) {
+        if (this.t >= tx.t + HAIL * 0.7 && !this.bolasFx.has('x' + k + 'h')) {       // bocinazo al frenar
+          this.bolasFx.add('x' + k + 'h');
+          Sound.tone(440, 0.12, { type: 'square', vol: 0.06 }); Sound.tone(554, 0.12, { type: 'square', vol: 0.05 });
+          Sound.tone(440, 0.2, { type: 'square', vol: 0.06, when: 0.17 }); Sound.tone(554, 0.2, { type: 'square', vol: 0.05, when: 0.17 });
+        }
+        if (this.t >= tx.r0 && !this.bolasFx.has('x' + k + 'r')) {
+          this.bolasFx.add('x' + k + 'r');
+          Sound.tone(70, tx.r1 - tx.r0 + 0.3, { type: 'sawtooth', vol: 0.05, slide: 140, attack: 0.1 });
+          Sound.noise(tx.r1 - tx.r0 + 0.3, { ftype: 'lowpass', freq: 350, q: 0.6, vol: 0.18 });
+        }
+        if (this.t >= tx.r1 + 0.1 && !this.bolasFx.has('x' + k + 'd')) { this.bolasFx.add('x' + k + 'd'); Sound.thud(); Sound.cheer(1.4, 0.08); }
+      }
       for (const [k, m] of (this.scripts.meteors || []).entries()) {
         if (this.t >= m.tm - WARN && !this.bolasFx.has('m' + k + 'w')) {
           this.bolasFx.add('m' + k + 'w');
@@ -735,6 +882,9 @@
           this.drawHurdle(c, hx, ground, s, kp);
         }
 
+        // taxi
+        for (const tx of (this.scripts && this.scripts.taxis) || []) if (tx.to === i) this.drawTaxiFor(c, tx, t, ground, s, lane);
+
         // cráter del meteorito
         for (const m of (this.scripts && this.scripts.meteors) || []) if (m.to === i && t >= m.tm) this.drawCrater(c, this.xFor(m.x), ground, s, t - m.tm);
 
@@ -745,7 +895,8 @@
         const rank = ranks.get(i), outNow = sc && sc.out && segAt(sc, t).seg.type === 'out';
         const tiedNow = sc && t > 0 && ['bolafall', 'tied'].includes(segAt(sc, t).seg.type);
         const burntNow = sc && t > 0 && ['blast', 'burnt'].includes(segAt(sc, t).seg.type);
-        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : '';
+        const taxiNow = sc && t > 0 && ['hail', 'taxi', 'hopout'].includes(segAt(sc, t).seg.type);
+        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : taxiNow ? '🚕 ' : '';
         c.fillStyle = lane.color;
         c.beginPath(); c.arc(10, y0 + laneH / 2, Math.max(3, fs * 0.3), 0, Math.PI * 2); c.fill();
         c.fillStyle = outNow ? 'rgba(255,255,255,.45)' : '#fff';
@@ -764,6 +915,7 @@
           if (type === 'down' || type === 'out') tilt = Math.PI / 2;
           if (type === 'getup') tilt = (1 - p) * Math.PI / 2;
           if (type === 'bolafall') tilt = Math.min(1, p * 1.1) * Math.PI / 2;
+          if (type === 'hopout') lift = Math.sin(Math.PI * Math.min(1, p * 1.6)) * s * 0.15;
           if (type === 'blast') { lift = Math.sin(Math.PI * p) * s * 1.5; tilt = p * Math.PI * 2.5; }
           if (type === 'burnt') tilt = Math.PI / 2;
           if (type === 'tied') tilt = Math.PI / 2 + Math.sin(this.time * 9) * 0.05;
@@ -782,7 +934,7 @@
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
           c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
           c.globalAlpha = 1;
-        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, burnt, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        } else if (type !== 'taxi') drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, burnt, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
 
       this.drawBolasFlight(c, t, laneH, s);
@@ -900,6 +1052,24 @@
           }
         }
       }
+    }
+
+    /** Dónde está el taxi en cada momento: llega desde atrás, lo lleva y después se va. */
+    drawTaxiFor(c, tx, t, ground, s, lane) {
+      let d, wheel = 0, passenger = false;
+      if (t < tx.t || t > tx.r1 + HOP + 1.6) return;
+      if (t < tx.r0) {                                             // llega frenando
+        const p = Math.min(1, (t - tx.t) / (HAIL * 0.7)), e = 1 - Math.pow(1 - p, 3);
+        d = tx.xh - 18 - (1 - e) * 420; wheel = d;
+      } else if (t < tx.r1) {                                      // viaje
+        d = tx.xh - 18 + (tx.xl - tx.xh) * ((t - tx.r0) / (tx.r1 - tx.r0)); wheel = d; passenger = true;
+      } else if (t < tx.r1 + HOP) d = tx.xl - 18;                  // se baja
+      else { const q = t - tx.r1 - HOP; d = tx.xl - 18 + q * q * 360; }  // arranca y se va
+      wheel = d;
+      c.save();
+      c.beginPath(); c.rect(this.startX, this.trackTop, this.W - this.startX, this.trackBot - this.trackTop); c.clip();
+      drawTaxi(c, this.xFor(d), ground, s, { wheel: wheel * 0.15, passenger, skin: lane.skin, hair: lane.hair });
+      c.restore();
     }
 
     drawCrater(c, x, ground, s, age) {
