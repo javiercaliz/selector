@@ -103,9 +103,11 @@
   const DOWN_TYPES = ['fall', 'down', 'out', 'getup', 'bolafall', 'tied', 'blast', 'burnt', 'portal'];
   /** Dónde va a estar la cámara en `t` (igual que updateCamera: sigue al primero y nunca vuelve atrás). */
   function camAt(scripts, t) {
-    let cam = 0;
-    for (let u = 0; u <= t + 1e-6; u += 0.2) cam = Math.max(cam, Math.min(leadAt(scripts, u) - VIEW * 0.72, META - VIEW));
-    return Math.max(cam, Math.min(leadAt(scripts, t) - VIEW * 0.72, META - VIEW));
+    const f = u => Math.min(leadAt(scripts, u) - VIEW * 0.72, META - VIEW);
+    const c = scripts._cam || (scripts._cam = [Math.max(0, f(0))]);   // c[i] = cámara hasta i·0.2 s (se borra al cambiar un guion)
+    const need = Math.max(0, Math.floor(t / 0.2));
+    for (let i = c.length; i <= need; i++) c.push(Math.max(c[i - 1], f(i * 0.2)));
+    return Math.max(c[need], f(t));
   }
   const leadAt = (scripts, t) => { let lead = 0; for (const s of scripts) { const q = posAt(s, t); if (!DOWN_TYPES.includes(q.seg.type)) lead = Math.max(lead, q.d); } return lead; };
 
@@ -166,7 +168,7 @@
   }
   const busyNear = (scripts, t, gap) => allEvents(scripts).some(({ w }) => t > w[0] - gap && t < w[1] + gap);
 
-  /** Si el último queda 2 vallas detrás del anteúltimo (o quedó tirado), para un taxi. Una vez por carrera. */
+  /** Si el último queda 4 vallas detrás del primero, para un taxi. Una vez por carrera. */
   function addTaxi(scripts) {
     if (scripts.length < 2) return [];
     const finishes = scripts.map(s => s.finish).filter(isFinite);
@@ -175,7 +177,7 @@
       const order = scripts.map((sc, i) => [posAt(sc, th), i]).filter(([q]) => q.d < META).sort((a, b) => a[0].d - b[0].d);
       if (order.length < 2) break;
       const [[last, to], [second]] = order;
-      if (second.d - last.d < 2 * 134) continue;
+      if (order[order.length - 1][0].d - last.d < 4 * 134) continue;
       if (last.seg.type !== 'run' && last.seg.type !== 'out') continue;
       if (blocked(scripts, to, th)) continue;
       const lead = order[order.length - 1][0].d, behind = second.d - last.d;
@@ -302,6 +304,7 @@
       if (c.d - b.d < 30 || c.d - b.d > 260) continue;   // siempre hacia adelante, a alguien que va cerca
       if (Math.min(b.d, c.d) < camAt(scripts, th) + 40) continue;   // y que no queden fuera de la cámara
       if (!tieUp(scripts[to], th)) continue;
+      scripts._cam = null;
       scripts[to].hitBy = from;
       events.push({ from, to, tb, th });
     }
@@ -318,15 +321,17 @@
       y sale por uno azul dos vallas más atrás. */
   function addPortal(scripts) {
     const n = scripts.length;
-    if (n < 2 || Math.random() >= 0.5) return [];
+    if (n < 2) return [];                           // en todas las carreras
     const finishes = scripts.map(s => s.finish).filter(isFinite);
     const end = (finishes.length ? Math.min(...finishes) : 20) - 3;
-    for (let tries = 0; tries < 150; tries++) {
+    for (let tries = 0; tries < 300; tries++) {
       const from = util.rand(n), to = util.rand(n);
       if (from === to) continue;
-      if (allEvents(scripts).some(({ e }) => [from, to].includes(e.from) || [from, to].includes(e.to))) continue;
+      // al principio lo más prolijo posible; si no aparece, se afloja
+      if (tries < 150 && allEvents(scripts).some(({ e }) => [from, to].includes(e.from) || [from, to].includes(e.to))) continue;
+      if (allEvents(scripts).some(({ e }) => e.to === to || e.from === from || e.from === to)) continue;
       const ts = rnd(3.5, end), th = ts + SHOT;
-      if (busyNear(scripts, ts, 0.8)) continue;
+      if (tries < 100 && busyNear(scripts, ts, 0.8)) continue;
       const a = posAt(scripts[from], ts - AIM), b = posAt(scripts[from], ts), c = posAt(scripts[to], th);
       if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
       if (c.d - b.d < 40 || c.d - b.d > 300) continue;           // hacia adelante, a alguien cerca
@@ -387,13 +392,15 @@
   /** Arma la carrera de todos de modo que `winnerIdx` llegue primero (con final reñido si se puede). */
   function makeRace(n, winnerIdx) {
     let best = null, bestScore = Infinity, accepted = 0;
-    for (let tries = 0; tries < 6000 && accepted < 25; tries++) {
+    for (let tries = 0; tries < 6000 && accepted < 12 && bestScore > 0.04; tries++) {
       const scripts = Array.from({ length: n }, makeScript);
       scripts.bolas = addBolas(scripts);
-      scripts.portals = addPortal(scripts);
-      scripts.meteors = addMeteor(scripts);
-      scripts.pigeons = addPigeon(scripts);
+      scripts.portals = addPortal(scripts); scripts._cam = null;
+      if (n >= 2 && !scripts.portals.length) continue;   // portal en todas las carreras
+      scripts.meteors = addMeteor(scripts); scripts._cam = null;
+      scripts.pigeons = addPigeon(scripts); scripts._cam = null;
       scripts.taxis = addTaxi(scripts);
+      if (n >= 2 && !scripts.portals.length) continue;   // (por si otro evento lo tuvo que sacar)
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
