@@ -172,6 +172,79 @@
     return [];
   }
 
+  /* ---------- Paloma ---------- */
+  const LAND = 0.9;            // segundos que tarda en bajar de la tribuna a la cabeza
+
+  /** Una paloma se le para en la cabeza al que va ganando: corre en zigzag, más lento, tratando de sacársela. */
+  function addPigeon(scripts) {
+    const n = scripts.length;
+    if (n < 2 || Math.random() >= 0.35) return [];
+    const finishes = scripts.map(s => s.finish).filter(isFinite);
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 5;
+    const busy = [
+      ...(scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]),
+      ...(scripts.meteors || []).flatMap(m => [m.tm - WARN, m.tm + 1.3]),
+      ...(scripts.taxis || []).flatMap(x => [x.t, x.r1 + HOP]),
+    ];
+    const involved = new Set([...(scripts.bolas || []).flatMap(e => [e.from, e.to]), ...(scripts.meteors || []).map(m => m.to), ...(scripts.taxis || []).map(x => x.to)]);
+    for (let tries = 0; tries < 30; tries++) {
+      const th = rnd(4, end);
+      if (busy.some(b => Math.abs(b - th) < 2.2)) continue;
+      const pos = scripts.map(s => posAt(s, th));
+      let to = -1;                                   // el que va adelante
+      pos.forEach((q, i) => { if (!DOWN_TYPES.includes(q.seg.type) && q.d < META && (to < 0 || q.d > pos[to].d)) to = i; });
+      if (to < 0 || involved.has(to) || pos[to].seg.type !== 'run' || posAt(scripts[to], th - LAND).seg.type !== 'run') continue;
+      const sc = scripts[to], dur = rnd(2.2, 3), xh = pos[to].d;
+      let xl = xh + dur * sc.base * 0.5;
+      let kn = VALLAS.findIndex(v => v - SALTO / 2 >= xl);
+      if (kn === -1) kn = VALLAS.length;
+      if (kn > 0 && xl < VALLAS[kn - 1] + SALTO / 2 + 6) xl = VALLAS[kn - 1] + SALTO / 2 + 6;
+      if (kn < VALLAS.length && xl > VALLAS[kn] - SALTO / 2 - 6) continue;
+      if (xl > META - 150) continue;
+      const k = sc.segs.findIndex(s => th >= s.t0 && th < s.t1), seg = sc.segs[k];
+      const t1 = th + (xl - xh) / (sc.base * 0.5);
+      const segs = [...sc.segs.slice(0, k), { ...seg, t1: th, x1: xh }, { type: 'pigeon', t0: th, t1, x0: xh, x1: xl }];
+      const knocks = sc.knocks.filter(q => q.t < th);   // con la paloma encima se lleva puestas las vallas
+      VALLAS.forEach((v, kk) => { if (v > xh && v < xl) knocks.push({ k: kk, t: th + (t1 - th) * (v - xh) / (xl - xh) }); });
+      Object.assign(sc, runFrom(segs, knocks, t1, xl, sc.base, kn));
+      return [{ to, th, t1 }];
+    }
+    return [];
+  }
+
+  /** Paloma de perfil parada en (x, y) = sus patas; `face` 1 mira a la derecha, -1 a la izquierda. */
+  function drawPigeon(c, x, y, z, o) {
+    const f = o.face || 1, flap = o.flap || 0;
+    c.save();
+    c.translate(x, y); c.scale(f, 1);
+    c.lineCap = 'round';
+    if (!o.flying) {                                   // patitas
+      c.strokeStyle = '#e07a8a'; c.lineWidth = Math.max(1, z * 0.08);
+      c.beginPath(); c.moveTo(-z * 0.08, -z * 0.25); c.lineTo(-z * 0.1, 0); c.moveTo(z * 0.1, -z * 0.25); c.lineTo(z * 0.12, 0); c.stroke();
+    }
+    c.fillStyle = '#6f7686';                           // cola
+    c.beginPath(); c.moveTo(-z * 0.35, -z * 0.45); c.lineTo(-z * 0.85, -z * 0.35); c.lineTo(-z * 0.8, -z * 0.55); c.closePath(); c.fill();
+    c.fillStyle = '#a3a9b8';                           // cuerpo
+    c.beginPath(); c.ellipse(0, -z * 0.5, z * 0.5, z * 0.3, -0.15, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#6aa38a';                           // cuello tornasolado
+    c.beginPath(); c.ellipse(z * 0.32, -z * 0.68, z * 0.17, z * 0.2, 0.3, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#8a7fb5';
+    c.beginPath(); c.ellipse(z * 0.3, -z * 0.58, z * 0.12, z * 0.1, 0.3, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#9097a6';                           // cabeza
+    c.beginPath(); c.arc(z * 0.42, -z * 0.88, z * 0.17, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#f0a23a';                           // pico
+    c.beginPath(); c.moveTo(z * 0.56, -z * 0.9); c.lineTo(z * 0.72, -z * 0.84); c.lineTo(z * 0.56, -z * 0.8); c.fill();
+    c.fillStyle = '#ff7a2e'; c.beginPath(); c.arc(z * 0.46, -z * 0.92, z * 0.05, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#111'; c.beginPath(); c.arc(z * 0.47, -z * 0.92, z * 0.025, 0, Math.PI * 2); c.fill();
+    c.save();                                          // ala
+    c.translate(-z * 0.05, -z * 0.58); c.rotate(-0.2 - flap * 1.3);
+    c.fillStyle = '#7e8596';
+    c.beginPath(); c.ellipse(-z * 0.15, 0, z * 0.38, z * 0.15, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#4c5260'; c.fillRect(-z * 0.45, -z * 0.03, z * 0.18, z * 0.06);
+    c.restore();
+    c.restore();
+  }
+
   /* ---------- Meteorito ---------- */
   const WARN = 1.1;            // segundos de sombra creciendo antes del impacto
 
@@ -230,6 +303,7 @@
       scripts.bolas = addBolas(scripts);
       scripts.meteors = addMeteor(scripts);
       scripts.taxis = addTaxi(scripts);
+      scripts.pigeons = addPigeon(scripts);
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
@@ -246,7 +320,7 @@
     }
     if (!best) {                                       // salvaguarda (prácticamente imposible)
       best = Array.from({ length: n }, makeScript);
-      best.bolas = []; best.meteors = []; best.taxis = [];
+      best.bolas = []; best.meteors = []; best.taxis = []; best.pigeons = [];
       const order = best.map((s, i) => [s.finish, i]).sort((a, b) => a[0] - b[0]);
       [best[winnerIdx], best[order[0][1]]] = [best[order[0][1]], best[winnerIdx]];
     }
@@ -276,6 +350,11 @@
       case 'celebrate': {
         const w = Math.sin(time * 9) * 0.25;
         return { lean: 0, legs: [[0.12, 0.05], [-0.12, -0.05]], arms: [[2.6 + w, 2.9 + w], [-2.6 - w, -2.9 - w]] };
+      }
+      case 'pigeon': {                             // corre como puede, manoteando arriba de la cabeza
+        const leg = ph => { const a = 0.6 * Math.sin(ph); return [a, a - 0.2 - 0.7 * Math.max(0, -Math.cos(ph))]; };
+        const w = Math.sin(time * 16) * 0.45;
+        return { lean: 0.05 + Math.sin(time * 5) * 0.12, legs: [leg(phase), leg(phase + Math.PI)], arms: [[2.5 + w, 3.4 + w], [-2.3 + w, -3.1 + w]] };
       }
       case 'hail': {                               // parado, con la mano bien arriba haciendo seña
         const w = Math.sin(time * 12) * 0.25;
@@ -363,6 +442,13 @@
     // brazo de adelante
     line(armPts[0], o.skin, lw * 0.9);
     // boleadoras girando sobre la cabeza
+    if (o.splat) {                                     // recuerdo de la paloma
+      c.fillStyle = '#f4f4ee';
+      c.beginPath(); c.arc(head[0] - hr * 0.1, head[1] - hr * 0.85, hr * 0.32, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(head[0] + hr * 0.25, head[1] - hr * 0.75, hr * 0.18, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.ellipse(head[0] - hr * 0.35, head[1] - hr * 0.45, hr * 0.1, hr * 0.25, 0.3, 0, Math.PI * 2); c.fill();
+    }
+    if (o.pigeon) drawPigeon(c, head[0] - hr * 0.1, head[1] - hr * 0.8, s * 0.3, { face: Math.sin(o.time * 1.7) > 0 ? 1 : -1, flap: Math.max(0, Math.sin(o.time * 22)) * (Math.sin(o.time * 3) > 0.2 ? 1 : 0.15) });
     if (o.twirl != null) drawBolas(c, armPts[0][2][0], armPts[0][2][1], s * 0.24, o.twirl, 0.35, Math.max(1.8, s * 0.05), 'hand');
     c.restore();
 
@@ -744,6 +830,22 @@
         else if (seg.type === 'stumble') Sound.clack(0.6);
         else if (seg.type === 'jump') Sound.tone(520 + i * 7, 0.06, { type: 'triangle', vol: 0.025, slide: 780 });
       });
+      for (const [k, e] of (this.scripts.pigeons || []).entries()) {
+        if (this.t >= e.th - LAND && !this.bolasFx.has('p' + k + 'a')) {
+          this.bolasFx.add('p' + k + 'a');
+          for (let j = 0; j < 6; j++) Sound.noise(0.05, { freq: 1200, q: 2, vol: 0.08, when: j * 0.12 });
+        }
+        if (this.t >= e.th && !this.bolasFx.has('p' + k + 'l')) {
+          this.bolasFx.add('p' + k + 'l');
+          Sound.tone(330, 0.16, { type: 'triangle', vol: 0.1, slide: 250 }); Sound.tone(300, 0.22, { type: 'triangle', vol: 0.1, slide: 220, when: 0.2 });
+          Sound.cheer(2, 0.1);
+        }
+        if (this.t >= e.t1 && !this.bolasFx.has('p' + k + 'f')) {
+          this.bolasFx.add('p' + k + 'f');
+          for (let j = 0; j < 6; j++) Sound.noise(0.05, { freq: 1200, q: 2, vol: 0.08, when: j * 0.1 });
+          Sound.tone(900, 0.08, { type: 'sine', vol: 0.08, slide: 400, when: 0.05 });   // plop
+        }
+      }
       for (const [k, tx] of (this.scripts.taxis || []).entries()) {
         if (this.t >= tx.t + HAIL * 0.7 && !this.bolasFx.has('x' + k + 'h')) {       // bocinazo al frenar
           this.bolasFx.add('x' + k + 'h');
@@ -896,7 +998,8 @@
         const tiedNow = sc && t > 0 && ['bolafall', 'tied'].includes(segAt(sc, t).seg.type);
         const burntNow = sc && t > 0 && ['blast', 'burnt'].includes(segAt(sc, t).seg.type);
         const taxiNow = sc && t > 0 && ['hail', 'taxi', 'hopout'].includes(segAt(sc, t).seg.type);
-        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : taxiNow ? '🚕 ' : '';
+        const pigeonNow = sc && t > 0 && segAt(sc, t).seg.type === 'pigeon';
+        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : taxiNow ? '🚕 ' : pigeonNow ? '🐦 ' : '';
         c.fillStyle = lane.color;
         c.beginPath(); c.arc(10, y0 + laneH / 2, Math.max(3, fs * 0.3), 0, Math.PI * 2); c.fill();
         c.fillStyle = outNow ? 'rgba(255,255,255,.45)' : '#fff';
@@ -910,6 +1013,7 @@
           d = seg.x0 + (seg.x1 - seg.x0) * p;
           phase = d * 0.0785 + i;
           if (type === 'jump') lift = Math.sin(Math.PI * p) * s * 0.42;
+          if (type === 'pigeon') phase = d * 0.12 + i;
           if (type === 'stumble') { tilt = Math.sin(p * Math.PI * 3) * 0.25; type = 'run'; }
           if (type === 'fall') tilt = Math.min(1, p * 1.15) * Math.PI / 2;
           if (type === 'down' || type === 'out') tilt = Math.PI / 2;
@@ -923,6 +1027,10 @@
           if (type === 'celebrate') lift = Math.abs(Math.sin(this.time * 8)) * s * 0.12;
         }
         const tied = type === 'bolafall' || type === 'tied';
+        const pg = sc && t > 0 && (this.scripts.pigeons || []).find(e => e.to === i);
+        const pigeon = type === 'pigeon';
+        const splat = !!pg && t >= pg.t1;
+        const zig = pigeon ? Math.sin(this.time * 7) * laneH * 0.1 : 0;
         const met = sc && t > 0 && (this.scripts.meteors || []).find(e => e.to === i && t >= e.tm && t < e.until);
         const burnt = !!met && ['blast', 'burnt', 'getup'].includes(type);
         const thr = sc && t > 0 && (this.scripts.bolas || []).find(e => e.from === i && t >= e.tb - TWIRL && t < e.tb);
@@ -934,11 +1042,12 @@
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
           c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
           c.globalAlpha = 1;
-        } else if (type !== 'taxi') drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, burnt, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        } else if (type !== 'taxi') drawRunner(c, rx, ground + zig, s, { type, phase, tilt: pigeon ? Math.sin(this.time * 7) * 0.12 : tilt, lift, alpha, tied, twirl, burnt, pigeon, splat, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
 
       this.drawBolasFlight(c, t, laneH, s);
       this.drawMeteor(c, t, laneH, s);
+      this.drawPigeonFlight(c, t, laneH, s);
       this.drawMinimap(c, t);
 
       // cuenta regresiva
@@ -1051,6 +1160,23 @@
             c.restore();
           }
         }
+      }
+    }
+
+    /** La paloma bajando de la tribuna hasta la cabeza, y después yéndose. */
+    drawPigeonFlight(c, t, laneH, s) {
+      for (const e of (this.scripts && this.scripts.pigeons) || []) {
+        const arriving = t >= e.th - LAND && t < e.th, leaving = t >= e.t1 && t < e.t1 + 1.2;
+        if (!arriving && !leaving) continue;
+        const ground = this.trackTop + e.to * laneH + laneH * 0.86;
+        const at = arriving ? e.th : e.t1;
+        const hx = this.xFor(posAt(this.scripts[e.to], arriving ? t : at).d) + s * 0.08, hy = ground - s * 0.98;
+        const p = arriving ? (t - (e.th - LAND)) / LAND : (t - e.t1) / 1.2;
+        const fx = arriving ? hx + this.W * 0.3 : hx - this.W * 0.25, fy = this.standsH * 0.4;
+        const q = arriving ? 1 - Math.pow(1 - p, 2) : p * p;
+        const [x0, y0, x1, y1] = arriving ? [fx, fy, hx, hy] : [hx, hy, fx, fy];
+        const x = x0 + (x1 - x0) * q, y = y0 + (y1 - y0) * q - Math.sin(Math.PI * q) * s * 0.4;
+        drawPigeon(c, x, y, s * 0.3, { face: arriving ? -1 : -1, flap: (Math.sin(this.time * 30) + 1) / 2, flying: true });
       }
     }
 
