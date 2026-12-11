@@ -72,27 +72,59 @@
 
   const posAt = (sc, t) => { const { seg, p } = segAt(sc, t); return { seg, d: seg.x0 + (seg.x1 - seg.x0) * p }; };
 
-  /** Corre en el tiempo todo lo que pasa después de `th` en el guion `sc` (cuando le atan las piernas). */
-  function tieUp(sc, th) {
+  /** Mete una interrupción (`steps`: [tipo, duración, avance]) en el tramo de carrera que pasa por `th`
+      y corre en el tiempo todo lo que viene después. Devuelve la distancia donde le pasó, o null. */
+  function interrupt(sc, th, steps) {
     const k = sc.segs.findIndex(s => th >= s.t0 && th < s.t1);
     const seg = sc.segs[k];
-    if (!seg || seg.type !== 'run') return false;
+    if (!seg || seg.type !== 'run') return null;
     const xh = seg.x0 + (seg.x1 - seg.x0) * ((th - seg.t0) / (seg.t1 - seg.t0));
-    const fall = 0.4, tied = rnd(1.4, 2.6), up = 0.45, delta = fall + tied + up;
+    const delta = steps.reduce((a, st) => a + st[1], 0);
+    const adv = steps.reduce((a, st) => a + st[2], 0);
+    if (xh + adv >= seg.x1 - 4) return null;
     const after = sc.segs.slice(k + 1).map(s => ({ ...s, t0: s.t0 + delta, t1: s.t1 + delta }));
+    const mid = [];
+    let t = th, x = xh;
+    for (const [type, dur, dx] of steps) { mid.push({ type, t0: t, t1: t + dur, x0: x, x1: x + dx }); t += dur; x += dx; }
     sc.segs = [
       ...sc.segs.slice(0, k),
       { type: 'run', t0: seg.t0, t1: th, x0: seg.x0, x1: xh },
-      { type: 'bolafall', t0: th, t1: th + fall, x0: xh, x1: xh + 14 },
-      { type: 'tied', t0: th + fall, t1: th + fall + tied, x0: xh + 14, x1: xh + 14 },
-      { type: 'getup', t0: th + fall + tied, t1: th + delta, x0: xh + 14, x1: xh + 14 },
-      { type: 'run', t0: th + delta, t1: seg.t1 + delta, x0: xh + 14, x1: seg.x1 },
+      ...mid,
+      { type: 'run', t0: t, t1: seg.t1 + delta, x0: x, x1: seg.x1 },
       ...after,
     ];
     sc.knocks = sc.knocks.map(q => q.t > th ? { ...q, t: q.t + delta } : q);
     sc.finish += delta;
-    sc.untie = th + fall + tied;
-    return true;
+    return xh;
+  }
+  const tieUp = (sc, th) => interrupt(sc, th, [['bolafall', 0.4, 14], ['tied', rnd(1.4, 2.6), 0], ['getup', 0.45, 0]]) != null;
+
+  const DOWN_TYPES = ['fall', 'down', 'out', 'getup', 'bolafall', 'tied', 'blast', 'burnt'];
+  const leadAt = (scripts, t) => { let lead = 0; for (const s of scripts) { const q = posAt(s, t); if (!DOWN_TYPES.includes(q.seg.type)) lead = Math.max(lead, q.d); } return lead; };
+
+  /* ---------- Meteorito ---------- */
+  const WARN = 1.1;            // segundos de sombra creciendo antes del impacto
+
+  /** Muy de vez en cuando cae un meteorito justo sobre alguien: sale volando y queda chamuscado. */
+  function addMeteor(scripts) {
+    const n = scripts.length;
+    if (!n || Math.random() >= 0.3) return [];
+    const finishes = scripts.map(s => s.finish).filter(isFinite);
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 3;
+    const busy = (scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]);
+    for (let tries = 0; tries < 30; tries++) {
+      const to = util.rand(n), tm = rnd(4, end);
+      if (busy.length && busy.some(b => Math.abs(b - tm) < 1.6)) continue;
+      if ((scripts.bolas || []).some(e => e.from === to || e.to === to)) continue;   // no le arruina la jugada a nadie
+      const c = posAt(scripts[to], tm), w = posAt(scripts[to], tm - WARN);
+      if (c.seg.type !== 'run' || w.seg.type !== 'run') continue;
+      if (c.d < leadAt(scripts, tm) - VIEW * 0.55) continue;
+      const lie = rnd(1.6, 2.8);
+      const x = interrupt(scripts[to], tm, [['blast', 0.85, 46], ['burnt', lie, 0], ['getup', 0.5, 0]]);
+      if (x == null) continue;
+      return [{ to, tm, x, until: tm + 0.85 + lie + 0.5 }];
+    }
+    return [];
   }
 
   /** De vez en cuando alguien saca unas boleadoras y se las tira a otro que va cerca. */
@@ -112,9 +144,7 @@
       const a = posAt(scripts[from], tb - TWIRL), b = posAt(scripts[from], tb), c = posAt(scripts[to], th);
       if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
       if (Math.abs(b.d - c.d) > 260) continue;      // que estén cerca, así entran los dos en cuadro
-      let lead = 0;                                 // y que no queden fuera de la cámara
-      for (const s of scripts) { const q = posAt(s, th); if (!['fall', 'down', 'out', 'getup', 'bolafall', 'tied'].includes(q.seg.type)) lead = Math.max(lead, q.d); }
-      if (Math.min(b.d, c.d) < lead - VIEW * 0.6) continue;
+      if (Math.min(b.d, c.d) < leadAt(scripts, th) - VIEW * 0.6) continue;   // y que no queden fuera de la cámara
       if (!tieUp(scripts[to], th)) continue;
       scripts[to].hitBy = from;
       events.push({ from, to, tb, th });
@@ -128,6 +158,7 @@
     for (let tries = 0; tries < 6000 && accepted < 25; tries++) {
       const scripts = Array.from({ length: n }, makeScript);
       scripts.bolas = addBolas(scripts);
+      scripts.meteors = addMeteor(scripts);
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
@@ -144,7 +175,7 @@
     }
     if (!best) {                                       // salvaguarda (prácticamente imposible)
       best = Array.from({ length: n }, makeScript);
-      best.bolas = [];
+      best.bolas = []; best.meteors = [];
       const order = best.map((s, i) => [s.finish, i]).sort((a, b) => a[0] - b[0]);
       [best[winnerIdx], best[order[0][1]]] = [best[order[0][1]], best[winnerIdx]];
     }
@@ -175,11 +206,13 @@
         const w = Math.sin(time * 9) * 0.25;
         return { lean: 0, legs: [[0.12, 0.05], [-0.12, -0.05]], arms: [[2.6 + w, 2.9 + w], [-2.6 - w, -2.9 - w]] };
       }
+      case 'blast':                                // brazos y piernas abiertos, volando
+        return { lean: 0, legs: [[0.7, 0.9], [-0.7, -0.9]], arms: [[2.2, 2.5], [-2.2, -2.5]] };
       case 'bolafall': case 'tied': {             // piernas atadas, juntitas; los brazos se sacuden
         const w = Math.sin(time * 14) * 0.5;
         return { lean: 0.1, legs: [[0.04, 0.02], [-0.04, -0.02]], arms: [[1.6 + w, 2.2 + w], [0.6 - w, 1.2 - w]] };
       }
-      case 'down': case 'out': case 'fall': case 'getup':
+      case 'down': case 'out': case 'fall': case 'getup': case 'burnt':
         return { lean: 0, legs: [[0.15, 0.1], [-0.1, -0.35]], arms: [[1.2, 1.6], [-0.5, 0.2]] };
       default: { // run, stumble, cooldown
         const leg = ph => { const a = 0.8 * Math.sin(ph); return [a, a - 0.25 - 0.9 * Math.max(0, -Math.cos(ph))]; };
@@ -190,13 +223,14 @@
   }
 
   function drawRunner(c, x, groundY, s, o) {
+    if (o.burnt) o = { ...o, skin: '#3a2a22', hair: '#111111', color: shade(o.color, -0.65) };
     const lw = Math.max(1.6, s * 0.08);
     const P = poseFor(o.type, o.phase, o.time);
     c.save();
     c.globalAlpha = o.alpha ?? 1;
 
     // sombra
-    const lying = Math.abs(o.tilt) > 0.3;
+    const lying = !o.air && Math.abs(o.tilt) > 0.3;
     c.fillStyle = 'rgba(0,0,0,.25)';
     c.beginPath();
     c.ellipse(x + (lying ? s * 0.4 * Math.sin(o.tilt) : 0), groundY, s * (lying ? 0.45 : 0.2) * (1 - Math.min(0.5, o.lift / s)), s * 0.05, 0, 0, Math.PI * 2);
@@ -255,8 +289,16 @@
     if (o.twirl != null) drawBolas(c, armPts[0][2][0], armPts[0][2][1], s * 0.24, o.twirl, 0.35, Math.max(1.8, s * 0.05), 'hand');
     c.restore();
 
+    // humito de chamuscado
+    if (o.burnt) {
+      for (let i = 0; i < 4; i++) {
+        const k = (o.time * 0.9 + i / 4) % 1;
+        c.fillStyle = `rgba(90,90,100,${0.45 * (1 - k)})`;
+        c.beginPath(); c.arc(x + s * (0.2 + 0.25 * Math.sin(i * 2.3 + o.time)), groundY - s * (0.25 + k * 0.9) - o.lift, s * (0.07 + k * 0.12), 0, Math.PI * 2); c.fill();
+      }
+    }
     // estrellitas de mareo
-    if (o.type === 'down' || o.type === 'out') {
+    if (o.type === 'down' || o.type === 'out' || o.type === 'burnt') {
       const hx = x + s * 0.8, hy = groundY - s * 0.2;
       for (let i = 0; i < 3; i++) {
         const a = o.time * 4 + i * 2.1;
@@ -532,7 +574,7 @@
       let lead = 0;
       for (const sc of this.scripts) {
         const { seg, p } = segAt(sc, this.t);
-        if (['fall', 'down', 'out', 'getup', 'bolafall', 'tied'].includes(seg.type)) continue;
+        if (DOWN_TYPES.includes(seg.type)) continue;
         lead = Math.max(lead, seg.x0 + (seg.x1 - seg.x0) * p);
       }
       this.camD = Math.max(this.camD || 0, Math.min(lead - VIEW * 0.72, META - VIEW));
@@ -568,6 +610,19 @@
         else if (seg.type === 'stumble') Sound.clack(0.6);
         else if (seg.type === 'jump') Sound.tone(520 + i * 7, 0.06, { type: 'triangle', vol: 0.025, slide: 780 });
       });
+      for (const [k, m] of (this.scripts.meteors || []).entries()) {
+        if (this.t >= m.tm - WARN && !this.bolasFx.has('m' + k + 'w')) {
+          this.bolasFx.add('m' + k + 'w');
+          Sound.tone(1800, WARN, { type: 'sine', vol: 0.07, slide: 260, attack: 0.3 });
+        }
+        if (this.t >= m.tm && !this.bolasFx.has('m' + k + 'h')) {
+          this.bolasFx.add('m' + k + 'h');
+          Sound.bang(); Sound.thud(); Sound.noise(0.6, { ftype: 'lowpass', freq: 400, q: 0.5, vol: 0.4 });
+          Sound.cheer(2.2, 0.14);
+          const r = this.el.canvas.getBoundingClientRect(), laneH = (this.trackBot - this.trackTop) / this.lanes.length;
+          Confetti.burst(r.left + this.xFor(m.x), r.top + this.trackTop + (m.to + 0.8) * laneH, { count: 40, power: 7, angle: Math.PI / 2, spread: 1.6, colors: ['#ff6b35', '#ffd34d', '#ff3d2e', '#5a4a40'] });
+        }
+      }
       for (const [k, e] of (this.scripts.bolas || []).entries()) {
         if (this.t >= e.tb - TWIRL && !this.bolasFx.has(k + 'w')) {
           this.bolasFx.add(k + 'w');
@@ -587,6 +642,8 @@
       const c = this.ctx, W = this.W, H = this.H;
       c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       c.clearRect(0, 0, W, H);
+      const hit = this.scripts && this.state !== 'ready' && this.state !== 'countdown' && (this.scripts.meteors || []).find(m => this.t >= m.tm && this.t < m.tm + 0.5);
+      if (hit) { const a = (1 - (this.t - hit.tm) / 0.5) * 7; c.translate((Math.random() - 0.5) * a, (Math.random() - 0.5) * a); }
       const n = Math.max(1, this.lanes.length);
       const laneH = (this.trackBot - this.trackTop) / n;
       const excited = this.state === 'racing' || this.state === 'finished' ? 1 : 0.15;
@@ -678,13 +735,17 @@
           this.drawHurdle(c, hx, ground, s, kp);
         }
 
+        // cráter del meteorito
+        for (const m of (this.scripts && this.scripts.meteors) || []) if (m.to === i && t >= m.tm) this.drawCrater(c, this.xFor(m.x), ground, s, t - m.tm);
+
         // nombre
         const fs = Math.max(10, Math.min(16, laneH * 0.42));
         c.font = `800 ${fs}px Nunito, sans-serif`;
         c.textAlign = 'left'; c.textBaseline = 'middle';
         const rank = ranks.get(i), outNow = sc && sc.out && segAt(sc, t).seg.type === 'out';
         const tiedNow = sc && t > 0 && ['bolafall', 'tied'].includes(segAt(sc, t).seg.type);
-        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : '';
+        const burntNow = sc && t > 0 && ['blast', 'burnt'].includes(segAt(sc, t).seg.type);
+        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : '';
         c.fillStyle = lane.color;
         c.beginPath(); c.arc(10, y0 + laneH / 2, Math.max(3, fs * 0.3), 0, Math.PI * 2); c.fill();
         c.fillStyle = outNow ? 'rgba(255,255,255,.45)' : '#fff';
@@ -703,11 +764,15 @@
           if (type === 'down' || type === 'out') tilt = Math.PI / 2;
           if (type === 'getup') tilt = (1 - p) * Math.PI / 2;
           if (type === 'bolafall') tilt = Math.min(1, p * 1.1) * Math.PI / 2;
+          if (type === 'blast') { lift = Math.sin(Math.PI * p) * s * 1.5; tilt = p * Math.PI * 2.5; }
+          if (type === 'burnt') tilt = Math.PI / 2;
           if (type === 'tied') tilt = Math.PI / 2 + Math.sin(this.time * 9) * 0.05;
           if (type === 'out') alpha = 0.7;
           if (type === 'celebrate') lift = Math.abs(Math.sin(this.time * 8)) * s * 0.12;
         }
         const tied = type === 'bolafall' || type === 'tied';
+        const met = sc && t > 0 && (this.scripts.meteors || []).find(e => e.to === i && t >= e.tm && t < e.until);
+        const burnt = !!met && ['blast', 'burnt', 'getup'].includes(type);
         const thr = sc && t > 0 && (this.scripts.bolas || []).find(e => e.from === i && t >= e.tb - TWIRL && t < e.tb);
         const twirl = thr ? (t - thr.tb) * 22 : null;
         const rx = this.xFor(d);
@@ -717,10 +782,11 @@
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
           c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
           c.globalAlpha = 1;
-        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, burnt, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
 
       this.drawBolasFlight(c, t, laneH, s);
+      this.drawMeteor(c, t, laneH, s);
       this.drawMinimap(c, t);
 
       // cuenta regresiva
@@ -776,6 +842,81 @@
           c.restore();
         }
       }
+    }
+
+    /** Sombra que crece, la roca en llamas que baja en diagonal y la explosión. */
+    drawMeteor(c, t, laneH, s) {
+      for (const m of (this.scripts && this.scripts.meteors) || []) {
+        if (t < m.tm - WARN || t > m.tm + 1.3) continue;
+        const gx = this.xFor(m.x), gy = this.trackTop + m.to * laneH + laneH * 0.86;
+        const R = Math.max(10, s * 0.32);
+        if (t < m.tm) {
+          const k = 1 - (m.tm - t) / WARN;                         // 0 → 1
+          c.save();
+          c.fillStyle = `rgba(20,0,10,${0.15 + 0.4 * k})`;
+          c.beginPath(); c.ellipse(gx, gy, R * (0.4 + 1.4 * k), R * (0.12 + 0.35 * k), 0, 0, Math.PI * 2); c.fill();
+          c.strokeStyle = `rgba(255,60,60,${0.5 + 0.5 * Math.sin(t * 30)})`; c.lineWidth = 2;
+          c.beginPath(); c.ellipse(gx, gy, R * 1.9, R * 0.5, 0, 0, Math.PI * 2); c.stroke();
+          // la roca: entra desde arriba a la derecha
+          const fk = Math.max(0, (k - 0.35) / 0.65), e = fk * fk;
+          if (fk > 0) {
+            const sx = gx + this.W * 0.45, sy = -R * 2;
+            const mx = sx + (gx - sx) * e, my = sy + (gy - R * 0.6 - sy) * e;
+            const dx = gx - sx, dy = gy - sy, L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L;
+            const tail = R * 6;
+            const g = c.createLinearGradient(mx, my, mx - ux * tail, my - uy * tail);
+            g.addColorStop(0, 'rgba(255,220,90,.95)'); g.addColorStop(0.4, 'rgba(255,110,40,.6)'); g.addColorStop(1, 'rgba(255,60,30,0)');
+            c.fillStyle = g;
+            c.beginPath();
+            c.moveTo(mx + uy * R, my - ux * R); c.lineTo(mx - ux * tail, my - uy * tail); c.lineTo(mx - uy * R, my + ux * R); c.fill();
+            c.fillStyle = '#5a4034';
+            c.beginPath(); c.arc(mx, my, R * 0.75, 0, Math.PI * 2); c.fill();
+            c.fillStyle = '#ff8a3d';
+            c.beginPath(); c.arc(mx + ux * R * 0.25, my + uy * R * 0.25, R * 0.45, 0, Math.PI * 2); c.fill();
+          }
+          c.restore();
+        } else {
+          const k = (t - m.tm) / 1.3;
+          c.save();
+          if (k < 0.25) { c.fillStyle = `rgba(255,250,220,${0.5 * (1 - k / 0.25)})`; c.fillRect(0, 0, this.W, this.H); }
+          c.globalAlpha = 1 - k;
+          const rr = R * (1 + k * 4);
+          const g = c.createRadialGradient(gx, gy - rr * 0.3, 0, gx, gy - rr * 0.3, rr);
+          g.addColorStop(0, '#fff3b0'); g.addColorStop(0.35, '#ffb020'); g.addColorStop(0.7, '#ff4d2e'); g.addColorStop(1, 'rgba(120,30,20,0)');
+          c.fillStyle = g;
+          c.beginPath(); c.arc(gx, gy - rr * 0.3, rr, 0, Math.PI * 2); c.fill();
+          c.restore();
+          if (k < 0.8) {
+            const fs = Math.max(14, Math.min(26, s * 0.42));
+            c.save();
+            c.globalAlpha = k > 0.6 ? (0.8 - k) / 0.2 : 1;
+            c.font = `700 ${fs}px Fredoka, Nunito, sans-serif`;
+            c.textAlign = 'center'; c.textBaseline = 'middle';
+            c.lineWidth = fs * 0.22; c.strokeStyle = 'rgba(30,8,50,.85)'; c.lineJoin = 'round';
+            const ty = Math.max(this.trackTop + fs, gy - s * (1.4 + k * 0.5));
+            c.strokeText('¡METEORITO!', gx, ty);
+            c.fillStyle = '#ff8a3d'; c.fillText('¡METEORITO!', gx, ty);
+            c.restore();
+          }
+        }
+      }
+    }
+
+    drawCrater(c, x, ground, s, age) {
+      const R = Math.max(10, s * 0.32);
+      c.save();
+      c.fillStyle = '#5c2a1c';
+      c.beginPath(); c.ellipse(x, ground, R * 1.5, R * 0.38, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#2a120c';
+      c.beginPath(); c.ellipse(x, ground + R * 0.04, R * 1.05, R * 0.24, 0, 0, Math.PI * 2); c.fill();
+      const glow = Math.max(0, 1 - age / 6);
+      if (glow) { c.fillStyle = `rgba(255,120,40,${0.55 * glow})`; c.beginPath(); c.ellipse(x, ground + R * 0.04, R * 0.6, R * 0.13, 0, 0, Math.PI * 2); c.fill(); }
+      for (let i = 0; i < 3; i++) {                                   // humo
+        const k = (this.time * 0.6 + i / 3) % 1;
+        c.fillStyle = `rgba(80,70,80,${0.35 * (1 - k)})`;
+        c.beginPath(); c.arc(x + Math.sin(i * 2 + this.time) * R * 0.4, ground - k * s * 1.1, R * (0.25 + k * 0.5), 0, Math.PI * 2); c.fill();
+      }
+      c.restore();
     }
 
     /** Barrita arriba con dónde va cada uno en toda la pista. */
