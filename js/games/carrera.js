@@ -66,11 +66,68 @@
     return { segs, finish, knocks, out };
   }
 
+  /* ---------- Boleadoras ---------- */
+  const TWIRL = 0.75;          // segundos revoleándolas sobre la cabeza antes de tirar
+  const FLIGHT = 0.6;          // segundos de vuelo hasta las piernas del otro
+
+  const posAt = (sc, t) => { const { seg, p } = segAt(sc, t); return { seg, d: seg.x0 + (seg.x1 - seg.x0) * p }; };
+
+  /** Corre en el tiempo todo lo que pasa después de `th` en el guion `sc` (cuando le atan las piernas). */
+  function tieUp(sc, th) {
+    const k = sc.segs.findIndex(s => th >= s.t0 && th < s.t1);
+    const seg = sc.segs[k];
+    if (!seg || seg.type !== 'run') return false;
+    const xh = seg.x0 + (seg.x1 - seg.x0) * ((th - seg.t0) / (seg.t1 - seg.t0));
+    const fall = 0.4, tied = rnd(1.4, 2.6), up = 0.45, delta = fall + tied + up;
+    const after = sc.segs.slice(k + 1).map(s => ({ ...s, t0: s.t0 + delta, t1: s.t1 + delta }));
+    sc.segs = [
+      ...sc.segs.slice(0, k),
+      { type: 'run', t0: seg.t0, t1: th, x0: seg.x0, x1: xh },
+      { type: 'bolafall', t0: th, t1: th + fall, x0: xh, x1: xh + 14 },
+      { type: 'tied', t0: th + fall, t1: th + fall + tied, x0: xh + 14, x1: xh + 14 },
+      { type: 'getup', t0: th + fall + tied, t1: th + delta, x0: xh + 14, x1: xh + 14 },
+      { type: 'run', t0: th + delta, t1: seg.t1 + delta, x0: xh + 14, x1: seg.x1 },
+      ...after,
+    ];
+    sc.knocks = sc.knocks.map(q => q.t > th ? { ...q, t: q.t + delta } : q);
+    sc.finish += delta;
+    sc.untie = th + fall + tied;
+    return true;
+  }
+
+  /** De vez en cuando alguien saca unas boleadoras y se las tira a otro que va cerca. */
+  function addBolas(scripts) {
+    const n = scripts.length;
+    const events = [];
+    if (n < 2) return events;
+    const want = Math.random() < 0.75 ? (n >= 6 && Math.random() < 0.4 ? 2 : 1) : 0;
+    const finishes = scripts.map(s => s.finish).filter(isFinite);
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 3.5;
+    for (let tries = 0; tries < 40 && events.length < want; tries++) {
+      const from = util.rand(n), to = util.rand(n);
+      if (from === to || scripts[to].hitBy != null || events.some(e => e.from === from || e.from === to)) continue;
+      const tb = rnd(3, end);                      // momento en que suelta las boleadoras
+      const th = tb + FLIGHT;
+      if (events.some(e => Math.abs(e.tb - tb) < 2.5)) continue;
+      const a = posAt(scripts[from], tb - TWIRL), b = posAt(scripts[from], tb), c = posAt(scripts[to], th);
+      if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
+      if (Math.abs(b.d - c.d) > 260) continue;      // que estén cerca, así entran los dos en cuadro
+      let lead = 0;                                 // y que no queden fuera de la cámara
+      for (const s of scripts) { const q = posAt(s, th); if (!['fall', 'down', 'out', 'getup', 'bolafall', 'tied'].includes(q.seg.type)) lead = Math.max(lead, q.d); }
+      if (Math.min(b.d, c.d) < lead - VIEW * 0.6) continue;
+      if (!tieUp(scripts[to], th)) continue;
+      scripts[to].hitBy = from;
+      events.push({ from, to, tb, th });
+    }
+    return events;
+  }
+
   /** Arma la carrera de todos de modo que `winnerIdx` llegue primero (con final reñido si se puede). */
   function makeRace(n, winnerIdx) {
     let best = null, bestScore = Infinity, accepted = 0;
     for (let tries = 0; tries < 6000 && accepted < 25; tries++) {
       const scripts = Array.from({ length: n }, makeScript);
+      scripts.bolas = addBolas(scripts);
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
@@ -87,6 +144,7 @@
     }
     if (!best) {                                       // salvaguarda (prácticamente imposible)
       best = Array.from({ length: n }, makeScript);
+      best.bolas = [];
       const order = best.map((s, i) => [s.finish, i]).sort((a, b) => a[0] - b[0]);
       [best[winnerIdx], best[order[0][1]]] = [best[order[0][1]], best[winnerIdx]];
     }
@@ -116,6 +174,10 @@
       case 'celebrate': {
         const w = Math.sin(time * 9) * 0.25;
         return { lean: 0, legs: [[0.12, 0.05], [-0.12, -0.05]], arms: [[2.6 + w, 2.9 + w], [-2.6 - w, -2.9 - w]] };
+      }
+      case 'bolafall': case 'tied': {             // piernas atadas, juntitas; los brazos se sacuden
+        const w = Math.sin(time * 14) * 0.5;
+        return { lean: 0.1, legs: [[0.04, 0.02], [-0.04, -0.02]], arms: [[1.6 + w, 2.2 + w], [0.6 - w, 1.2 - w]] };
       }
       case 'down': case 'out': case 'fall': case 'getup':
         return { lean: 0, legs: [[0.15, 0.1], [-0.1, -0.35]], arms: [[1.2, 1.6], [-0.5, 0.2]] };
@@ -154,6 +216,7 @@
     c.lineCap = 'round'; c.lineJoin = 'round';
 
     const line = (pts, color, w) => { c.strokeStyle = color; c.lineWidth = w; c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (const p of pts.slice(1)) c.lineTo(p[0], p[1]); c.stroke(); };
+    if (o.twirl != null) P.arms[0] = [2.75, 2.95];  // brazo arriba revoleando las boleadoras
     const armPts = P.arms.map(([a, b]) => { const e = end(sh[0], sh[1], a, A1); return [sh, e, end(e[0], e[1], b, A2)]; });
 
     // pierna y brazo de atrás (más oscuros)
@@ -173,8 +236,23 @@
     c.beginPath(); c.arc(head[0] - hr * 0.15, head[1] - hr * 0.15, hr * 0.95, Math.PI * 0.95, Math.PI * 2.05); c.fill();
     c.fillStyle = '#1a1020';
     c.beginPath(); c.arc(head[0] + hr * 0.5, head[1] - hr * 0.05, Math.max(0.8, hr * 0.13), 0, Math.PI * 2); c.fill();
+    // boleadoras enroscadas en las piernas
+    if (o.tied) {
+      c.strokeStyle = '#7a4a22'; c.lineWidth = Math.max(1, lw * 0.45);
+      for (const yy of [L1 * 0.9, L1 + L2 * 0.55, L1 + L2 * 0.85]) {
+        c.beginPath(); c.ellipse(0, yy, lw * 1.3, lw * 0.55, 0.25, 0, Math.PI * 2); c.stroke();
+      }
+      const fy = L1 + L2 * 0.85;
+      for (let k = 0; k < 3; k++) {
+        const bx = lw * (1.6 + k * 1.4), by = fy + lw * (k - 1) * 1.2 + Math.sin(o.time * 10 + k) * lw * 0.3;
+        c.beginPath(); c.moveTo(lw * 0.8, fy); c.lineTo(bx, by); c.stroke();
+        bolaBall(c, bx, by, Math.max(1.8, s * 0.045));
+      }
+    }
     // brazo de adelante
     line(armPts[0], o.skin, lw * 0.9);
+    // boleadoras girando sobre la cabeza
+    if (o.twirl != null) drawBolas(c, armPts[0][2][0], armPts[0][2][1], s * 0.24, o.twirl, 0.35, Math.max(1.8, s * 0.05), 'hand');
     c.restore();
 
     // estrellitas de mareo
@@ -185,6 +263,21 @@
         star(c, hx + Math.cos(a) * s * 0.2, hy - s * 0.12 + Math.sin(a) * s * 0.06, Math.max(2, s * 0.06), '#ffd34d');
       }
     }
+  }
+
+  function bolaBall(c, x, y, r) {
+    c.fillStyle = '#8a5a2b';
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,235,200,.55)';
+    c.beginPath(); c.arc(x - r * 0.35, y - r * 0.35, r * 0.4, 0, Math.PI * 2); c.fill();
+  }
+  /** Tres bolas con sus tientos, girando alrededor de un nudo en (x, y). `flat` aplana la órbita (perspectiva). */
+  function drawBolas(c, x, y, R, ang, flat, br, mode) {
+    const cy = mode === 'hand' ? y - R * 0.25 : y;
+    c.strokeStyle = '#5a3418'; c.lineWidth = Math.max(1, br * 0.45); c.lineCap = 'round';
+    const pts = [0, 1, 2].map(k => { const a = ang + k * 2.094 + (k === 2 ? 0.4 : 0); const r = R * (k === 2 ? 0.7 : 1); return [x + Math.cos(a) * r, cy + Math.sin(a) * r * flat]; });
+    for (const [px, py] of pts) { c.beginPath(); c.moveTo(x, y); c.lineTo(px, py); c.stroke(); }
+    for (const [px, py] of pts) bolaBall(c, px, py, br);
   }
 
   function star(c, x, y, r, color) {
@@ -334,6 +427,7 @@
       this.winner = this.lanes[idx];
       this.scripts = makeRace(this.lanes.length, idx);
       this.lastSeg = this.lanes.map(() => -1);
+      this.bolasFx = new Set();
       this.t = 0; this.cd = 0; this.winnerCrossed = false; this.camD = 0;
       this.state = 'countdown';
       this.beeps = 0;
@@ -438,7 +532,7 @@
       let lead = 0;
       for (const sc of this.scripts) {
         const { seg, p } = segAt(sc, this.t);
-        if (['fall', 'down', 'out', 'getup'].includes(seg.type)) continue;
+        if (['fall', 'down', 'out', 'getup', 'bolafall', 'tied'].includes(seg.type)) continue;
         lead = Math.max(lead, seg.x0 + (seg.x1 - seg.x0) * p);
       }
       this.camD = Math.max(this.camD || 0, Math.min(lead - VIEW * 0.72, META - VIEW));
@@ -474,6 +568,17 @@
         else if (seg.type === 'stumble') Sound.clack(0.6);
         else if (seg.type === 'jump') Sound.tone(520 + i * 7, 0.06, { type: 'triangle', vol: 0.025, slide: 780 });
       });
+      for (const [k, e] of (this.scripts.bolas || []).entries()) {
+        if (this.t >= e.tb - TWIRL && !this.bolasFx.has(k + 'w')) {
+          this.bolasFx.add(k + 'w');
+          for (let j = 0; j < 4; j++) Sound.noise(0.16, { ftype: 'bandpass', freq: 700 + j * 120, q: 1.2, vol: 0.12, when: j * TWIRL / 4 });
+        }
+        if (this.t >= e.tb && !this.bolasFx.has(k + 't')) { this.bolasFx.add(k + 't'); Sound.whoosh(); }
+        if (this.t >= e.th && !this.bolasFx.has(k + 'h')) {
+          this.bolasFx.add(k + 'h');
+          Sound.clack(0.9); Sound.clack(0.7); this.later(() => Sound.thud(), 300); Sound.cheer(1.6, 0.1);
+        }
+      }
     }
 
     /* ---------- Dibujo ---------- */
@@ -578,7 +683,8 @@
         c.font = `800 ${fs}px Nunito, sans-serif`;
         c.textAlign = 'left'; c.textBaseline = 'middle';
         const rank = ranks.get(i), outNow = sc && sc.out && segAt(sc, t).seg.type === 'out';
-        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : '';
+        const tiedNow = sc && t > 0 && ['bolafall', 'tied'].includes(segAt(sc, t).seg.type);
+        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : '';
         c.fillStyle = lane.color;
         c.beginPath(); c.arc(10, y0 + laneH / 2, Math.max(3, fs * 0.3), 0, Math.PI * 2); c.fill();
         c.fillStyle = outNow ? 'rgba(255,255,255,.45)' : '#fff';
@@ -596,9 +702,14 @@
           if (type === 'fall') tilt = Math.min(1, p * 1.15) * Math.PI / 2;
           if (type === 'down' || type === 'out') tilt = Math.PI / 2;
           if (type === 'getup') tilt = (1 - p) * Math.PI / 2;
+          if (type === 'bolafall') tilt = Math.min(1, p * 1.1) * Math.PI / 2;
+          if (type === 'tied') tilt = Math.PI / 2 + Math.sin(this.time * 9) * 0.05;
           if (type === 'out') alpha = 0.7;
           if (type === 'celebrate') lift = Math.abs(Math.sin(this.time * 8)) * s * 0.12;
         }
+        const tied = type === 'bolafall' || type === 'tied';
+        const thr = sc && t > 0 && (this.scripts.bolas || []).find(e => e.from === i && t >= e.tb - TWIRL && t < e.tb);
+        const twirl = thr ? (t - thr.tb) * 22 : null;
         const rx = this.xFor(d);
         if (rx < this.startX + s * 0.15) {
           // quedó atrás, fuera de cuadro: flechita en su andarivel
@@ -606,9 +717,10 @@
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
           c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
           c.globalAlpha = 1;
-        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        } else drawRunner(c, rx, ground, s, { type, phase, tilt, lift, alpha, tied, twirl, time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
 
+      this.drawBolasFlight(c, t, laneH, s);
       this.drawMinimap(c, t);
 
       // cuenta regresiva
@@ -626,6 +738,43 @@
         c.fillStyle = k >= 3 ? '#ffd34d' : '#fff';
         c.fillText(txt, W / 2, (this.trackTop + this.trackBot) / 2);
         c.restore();
+      }
+    }
+
+    /** Boleadoras volando de un andarivel a otro, y el cartel cuando atrapan a alguien. */
+    drawBolasFlight(c, t, laneH, s) {
+      const ev = (this.scripts && this.scripts.bolas) || [];
+      if (!ev.length || t <= 0) return;
+      const groundOf = i => this.trackTop + i * laneH + laneH * 0.86;
+      for (const e of ev) {
+        if (t >= e.tb && t < e.th) {
+          const p = (t - e.tb) / (e.th - e.tb);
+          const ax = this.xFor(posAt(this.scripts[e.from], e.tb).d) + s * 0.1, ay = groundOf(e.from) - s * 0.95;
+          const bx = this.xFor(posAt(this.scripts[e.to], e.th).d), by = groundOf(e.to) - s * 0.15;
+          const x = ax + (bx - ax) * p, y = ay + (by - ay) * p - Math.sin(Math.PI * p) * Math.max(s * 0.9, laneH * 0.6);
+          c.save();
+          c.strokeStyle = 'rgba(255,255,255,.25)'; c.lineWidth = 2; c.setLineDash([3, 5]);
+          c.beginPath();
+          for (let k = 0; k <= 12; k++) {
+            const q = p * k / 12, qx = ax + (bx - ax) * q, qy = ay + (by - ay) * q - Math.sin(Math.PI * q) * Math.max(s * 0.9, laneH * 0.6);
+            k ? c.lineTo(qx, qy) : c.moveTo(qx, qy);
+          }
+          c.stroke(); c.restore();
+          drawBolas(c, x, y, s * 0.24, t * 20, 0.8, Math.max(2, s * 0.055));
+        }
+        if (t >= e.th && t < e.th + 1.4) {
+          const k = (t - e.th) / 1.4;
+          const x = this.xFor(posAt(this.scripts[e.to], t).d) + s * 0.3, y = groundOf(e.to) - s * (0.7 + k * 0.4);
+          const fs = Math.max(12, Math.min(22, s * 0.36)) * (k < 0.15 ? 0.6 + k / 0.15 * 0.4 : 1);
+          c.save();
+          c.globalAlpha = k > 0.75 ? (1 - k) / 0.25 : 1;
+          c.font = `700 ${fs}px Fredoka, Nunito, sans-serif`;
+          c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.lineWidth = fs * 0.22; c.strokeStyle = 'rgba(30,8,50,.85)'; c.lineJoin = 'round';
+          c.strokeText('¡BOLEADORAS!', x, y);
+          c.fillStyle = '#ffd34d'; c.fillText('¡BOLEADORAS!', x, y);
+          c.restore();
+        }
       }
     }
 
