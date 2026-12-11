@@ -115,8 +115,9 @@
   const HAIL = 1.1;            // segundos con la mano levantada mientras llega el taxi
   const HOP = 0.45;            // segundos para bajarse
 
-  /** El que va muy atrás para un taxi en `th`, viaja `dist` y sigue corriendo desde donde lo deja. */
-  function taxiRide(sc, th, dist) {
+  /** El que va muy atrás para un taxi en `th`, viaja hasta `aim(llegada)` y sigue corriendo desde ahí.
+      `aim` dice a qué distancia bajarse según el momento en que el taxi llega. */
+  function taxiRide(sc, th, aim) {
     const k = sc.segs.findIndex(s => th >= s.t0 && th < s.t1);
     const seg = sc.segs[k];
     if (!seg || (seg.type !== 'run' && seg.type !== 'out')) return null;
@@ -131,13 +132,15 @@
       segs.push({ type: 'getup', t0: t, t1: t + 0.45, x0: xh, x1: xh });
       t += 0.45;
     }
-    let xl = xh + dist;
+    const r0 = t + HAIL, speed = rnd(400, 480);
+    let xl = aim(r0);                              // el primero sigue avanzando mientras viaja: se ajusta
+    for (let it = 0; it < 5; it++) xl = aim(r0 + Math.max(0, xl - xh) / speed);
+    const j = VALLAS.findIndex(v => xl > v - SALTO / 2 - 6 && xl < v + SALTO / 2 + 6);
+    if (j >= 0) xl = VALLAS[j] - SALTO / 2 - 6;    // que no lo deje arriba de una valla
+    if (xl - xh < 134 || xl > META - 120) return null;
     let kn = VALLAS.findIndex(v => v - SALTO / 2 >= xl);
     if (kn === -1) kn = VALLAS.length;
-    if (kn > 0 && xl < VALLAS[kn - 1] + SALTO / 2 + 6) xl = VALLAS[kn - 1] + SALTO / 2 + 6;
-    if (kn < VALLAS.length && xl > VALLAS[kn] - SALTO / 2 - 6) return null;
-    if (xl > META - 120) return null;
-    const r0 = t + HAIL, ride = (xl - xh) / rnd(400, 480);
+    const ride = (xl - xh) / speed;
     segs.push({ type: 'hail', t0: t, t1: r0, x0: xh, x1: xh });
     segs.push({ type: 'taxi', t0: r0, t1: r0 + ride, x0: xh, x1: xl });
     segs.push({ type: 'hopout', t0: r0 + ride, t1: r0 + ride + HOP, x0: xl, x1: xl });
@@ -176,16 +179,13 @@
     for (let th = 3; th < end; th += 0.2) {
       const order = scripts.map((sc, i) => [posAt(sc, th), i]).filter(([q]) => q.d < META).sort((a, b) => a[0].d - b[0].d);
       if (order.length < 2) break;
-      const [[last, to], [second]] = order;
+      const [[last, to]] = order;
       if (order[order.length - 1][0].d - last.d < 4 * 134) continue;
       if (last.seg.type !== 'run' && last.seg.type !== 'out') continue;
       if (blocked(scripts, to, th)) continue;
-      const lead = order[order.length - 1][0].d, behind = second.d - last.d;
-      let ev = null;
-      for (const dist of [Math.max(behind + rnd(60, 200), (lead - last.d) * rnd(0.6, 1)), behind + 60]) {
-        ev = taxiRide(scripts[to], th, dist);
-        if (ev) break;
-      }
+      // lo deja una valla detrás del que va primero en el momento en que se baja
+      const aim = u => Math.max(...scripts.map((sc, i) => i === to ? 0 : Math.min(META, posAt(sc, u).d))) - 134;
+      const ev = taxiRide(scripts[to], th, aim);
       if (!ev) continue;
       dropAfter(scripts, to, th);
       return [{ to, ...ev }];
