@@ -776,7 +776,7 @@
         const thr = sc && t > 0 && (this.scripts.bolas || []).find(e => e.from === i && t >= e.tb - TWIRL && t < e.tb);
         const twirl = thr ? (t - thr.tb) * 22 : null;
         const rx = this.xFor(d);
-        if (rx < this.startX + s * 0.15) {
+        if (rx < this.startX - 1) {
           // quedó atrás, fuera de cuadro: flechita en su andarivel
           const ay = y0 + laneH / 2;
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
