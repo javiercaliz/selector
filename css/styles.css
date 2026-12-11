@@ -101,16 +101,11 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
   font-weight: 800; font-size: 14px; white-space: nowrap;
   transition: transform .15s, background .2s;
 }
-.tab:not(.soon):hover { transform: translateY(-1px); background: var(--glass2); }
+.tab:hover { transform: translateY(-1px); background: var(--glass2); }
 .tab.active {
   background: linear-gradient(135deg, var(--pink), var(--coral));
   border-color: transparent;
   box-shadow: 0 8px 24px rgba(255, 77, 141, .35);
-}
-.tab.soon { opacity: .5; cursor: not-allowed; }
-.tab em {
-  font-style: normal; font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
-  background: rgba(255, 255, 255, .12); padding: 2px 6px; border-radius: 6px;
 }
 .tab-emoji { font-size: 16px; line-height: 1; }
 

@@ -4,11 +4,6 @@
   const { Store, Games, util } = window.Selector;
   const $ = s => document.querySelector(s);
 
-  const SOON = [
-    { emoji: '🎰', title: 'Tragamonedas' },
-    { emoji: '🦾', title: 'Garra' },
-  ];
-
   let current = null;
   const seen = new Set();
   const rtf = new Intl.RelativeTimeFormat('es', { numeric: 'auto' });
@@ -25,8 +20,7 @@
   /* ---------- Navegación ---------- */
   function renderTabs() {
     $('#tabs').innerHTML =
-      Games.list.map(g => `<a class="tab${current === g ? ' active' : ''}" href="#/${g.id}">${g.icon || ''}<span>${g.title}</span></a>`).join('') +
-      SOON.map(s => `<span class="tab soon" title="Próximamente"><span class="tab-emoji">${s.emoji}</span><span>${s.title}</span><em>pronto</em></span>`).join('');
+      Games.list.map(g => `<a class="tab${current === g ? ' active' : ''}" href="#/${g.id}">${g.icon || ''}<span>${g.title}</span></a>`).join('');
   }
 
   function route() {
