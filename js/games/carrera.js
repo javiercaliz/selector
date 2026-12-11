@@ -100,7 +100,7 @@
   }
   const tieUp = (sc, th) => interrupt(sc, th, [['bolafall', 0.4, 14], ['tied', rnd(1.4, 2.6), 0], ['getup', 0.45, 0]]) != null;
 
-  const DOWN_TYPES = ['fall', 'down', 'out', 'getup', 'bolafall', 'tied', 'blast', 'burnt'];
+  const DOWN_TYPES = ['fall', 'down', 'out', 'getup', 'bolafall', 'tied', 'blast', 'burnt', 'portal'];
   /** Dónde va a estar la cámara en `t` (igual que updateCamera: sigue al primero y nunca vuelve atrás). */
   function camAt(scripts, t) {
     let cam = 0;
@@ -145,28 +145,47 @@
     return { th, t: t, r0, r1: r0 + ride, xh, xl };
   }
 
-  /** A veces el que viene último (o quedó tirado) se toma un taxi y avanza varios lugares. */
+  /* ---------- Convivencia entre eventos ----------
+     Cada evento: [desde, hasta] lo que se ve, y `hit` = cuándo cambia el guion de la víctima. */
+  const EV = {
+    bolas:   { win: e => [e.tb - TWIRL, e.th + 1.4], hit: e => e.th },
+    portals: { win: e => [e.ts - AIM, e.th + 0.9], hit: e => e.th },
+    meteors: { win: e => [e.tm - WARN, e.tm + 1.3], hit: e => e.tm },
+    pigeons: { win: e => [e.th - LAND, e.t1 + 1.2], hit: e => e.th },
+    taxis:   { win: e => [e.t, e.r1 + HOP + 1.6], hit: e => e.th },
+  };
+  const allEvents = scripts => Object.keys(EV).flatMap(k => (scripts[k] || []).map(e => ({ k, e, w: EV[k].win(e), hit: EV[k].hit(e) })));
+  /** ¿Se puede reescribir la carrera de `r` desde `th`? No si está por tirar algo o si algo ya le viene encima. */
+  function blocked(scripts, r, th) {
+    return allEvents(scripts).some(({ e, w, hit }) =>
+      (e.from === r && w[1] > th - 0.3) || (e.to === r && w[0] < th + 0.3 && hit >= th - 0.3));
+  }
+  /** Saca los eventos que le iban a pasar a `r` después de `th` (su guion se reescribe desde ahí). */
+  function dropAfter(scripts, r, th) {
+    for (const k of Object.keys(EV)) if (scripts[k]) scripts[k] = scripts[k].filter(e => !(e.to === r && EV[k].hit(e) >= th));
+  }
+  const busyNear = (scripts, t, gap) => allEvents(scripts).some(({ w }) => t > w[0] - gap && t < w[1] + gap);
+
+  /** Si el último queda 2 vallas detrás del anteúltimo (o quedó tirado), para un taxi. Una vez por carrera. */
   function addTaxi(scripts) {
-    const n = scripts.length;
-    if (n < 3 || Math.random() >= 0.65) return [];
+    if (scripts.length < 2) return [];
     const finishes = scripts.map(s => s.finish).filter(isFinite);
-    const end = (finishes.length ? Math.min(...finishes) : 20) - 5;
-    const busy = [...(scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]), ...(scripts.meteors || []).flatMap(m => [m.tm - WARN, m.tm + 1.3])];
-    const involved = new Set([...(scripts.bolas || []).flatMap(e => [e.from, e.to]), ...(scripts.meteors || []).map(m => m.to)]);
-    for (let tries = 0; tries < 30; tries++) {
-      const th = rnd(5, end);
-      if (busy.some(b => Math.abs(b - th) < 2)) continue;
-      const pos = scripts.map(s => posAt(s, th));
-      const lead = leadAt(scripts, th);
-      // el último de todos (sin contar a los que ya llegaron)
-      let to = -1;
-      pos.forEach((q, i) => { if (q.d < META && (to < 0 || q.d < pos[to].d)) to = i; });
-      if (to < 0 || involved.has(to)) continue;
-      const gap = lead - pos[to].d;
-      if (gap < 200) continue;                        // bien atrás…
-      if (pos[to].d < camAt(scripts, th + HAIL) + 50) continue;   // …pero que se lo vea parando el taxi
-      const ev = taxiRide(scripts[to], th, rnd(gap * 0.9, gap + 220));
+    const end = (finishes.length ? Math.min(...finishes) : 25) - 2;
+    for (let th = 3; th < end; th += 0.2) {
+      const order = scripts.map((sc, i) => [posAt(sc, th), i]).filter(([q]) => q.d < META).sort((a, b) => a[0].d - b[0].d);
+      if (order.length < 2) break;
+      const [[last, to], [second]] = order;
+      if (second.d - last.d < 2 * 134) continue;
+      if (last.seg.type !== 'run' && last.seg.type !== 'out') continue;
+      if (blocked(scripts, to, th)) continue;
+      const lead = order[order.length - 1][0].d, behind = second.d - last.d;
+      let ev = null;
+      for (const dist of [Math.max(behind + rnd(60, 200), (lead - last.d) * rnd(0.6, 1)), behind + 60]) {
+        ev = taxiRide(scripts[to], th, dist);
+        if (ev) break;
+      }
       if (!ev) continue;
+      dropAfter(scripts, to, th);
       return [{ to, ...ev }];
     }
     return [];
@@ -178,22 +197,16 @@
   /** Una paloma se le para en la cabeza al que va ganando: corre en zigzag, más lento, tratando de sacársela. */
   function addPigeon(scripts) {
     const n = scripts.length;
-    if (n < 2 || Math.random() >= 0.35) return [];
+    if (n < 2 || Math.random() >= 0.5) return [];   // una de cada dos carreras
     const finishes = scripts.map(s => s.finish).filter(isFinite);
-    const end = (finishes.length ? Math.min(...finishes) : 20) - 5;
-    const busy = [
-      ...(scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]),
-      ...(scripts.meteors || []).flatMap(m => [m.tm - WARN, m.tm + 1.3]),
-      ...(scripts.taxis || []).flatMap(x => [x.t, x.r1 + HOP]),
-    ];
-    const involved = new Set([...(scripts.bolas || []).flatMap(e => [e.from, e.to]), ...(scripts.meteors || []).map(m => m.to), ...(scripts.taxis || []).map(x => x.to)]);
-    for (let tries = 0; tries < 30; tries++) {
-      const th = rnd(4, end);
-      if (busy.some(b => Math.abs(b - th) < 2.2)) continue;
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 4.5;
+    for (let tries = 0; tries < 80; tries++) {
+      const th = rnd(3.5, end);
+      if (tries < 50 && busyNear(scripts, th, 0.6)) continue;   // si se puede, que no se pise con otra cosa
       const pos = scripts.map(s => posAt(s, th));
       let to = -1;                                   // el que va adelante
       pos.forEach((q, i) => { if (!DOWN_TYPES.includes(q.seg.type) && q.d < META && (to < 0 || q.d > pos[to].d)) to = i; });
-      if (to < 0 || involved.has(to) || pos[to].seg.type !== 'run' || posAt(scripts[to], th - LAND).seg.type !== 'run') continue;
+      if (to < 0 || pos[to].seg.type !== 'run' || posAt(scripts[to], th - LAND).seg.type !== 'run' || blocked(scripts, to, th - LAND)) continue;
       const sc = scripts[to], dur = rnd(2.2, 3), xh = pos[to].d;
       let xl = xh + dur * sc.base * 0.5;
       let kn = VALLAS.findIndex(v => v - SALTO / 2 >= xl);
@@ -207,6 +220,7 @@
       const knocks = sc.knocks.filter(q => q.t < th);   // con la paloma encima se lleva puestas las vallas
       VALLAS.forEach((v, kk) => { if (v > xh && v < xl) knocks.push({ k: kk, t: th + (t1 - th) * (v - xh) / (xl - xh) }); });
       Object.assign(sc, runFrom(segs, knocks, t1, xl, sc.base, kn));
+      dropAfter(scripts, to, th);
       return [{ to, th, t1 }];
     }
     return [];
@@ -254,11 +268,10 @@
     if (!n || Math.random() >= 0.3) return [];
     const finishes = scripts.map(s => s.finish).filter(isFinite);
     const end = (finishes.length ? Math.min(...finishes) : 20) - 3;
-    const busy = (scripts.bolas || []).flatMap(e => [e.tb - TWIRL, e.th + 1.4]);
     for (let tries = 0; tries < 30; tries++) {
       const to = util.rand(n), tm = rnd(4, end);
-      if (busy.length && busy.some(b => Math.abs(b - tm) < 1.6)) continue;
-      if ((scripts.bolas || []).some(e => e.from === to || e.to === to)) continue;   // no le arruina la jugada a nadie
+      if (busyNear(scripts, tm, 0.4)) continue;
+      if (allEvents(scripts).some(({ e }) => e.from === to || e.to === to)) continue;   // no le arruina la jugada a nadie
       const c = posAt(scripts[to], tm), w = posAt(scripts[to], tm - WARN);
       if (c.seg.type !== 'run' || w.seg.type !== 'run') continue;
       if (c.d < camAt(scripts, tm + 0.5) + 50) continue;
@@ -278,7 +291,7 @@
     const want = Math.random() < 0.75 ? (n >= 6 && Math.random() < 0.4 ? 2 : 1) : 0;
     const finishes = scripts.map(s => s.finish).filter(isFinite);
     const end = (finishes.length ? Math.min(...finishes) : 20) - 3.5;
-    for (let tries = 0; tries < 40 && events.length < want; tries++) {
+    for (let tries = 0; tries < 120 && events.length < want; tries++) {
       const from = util.rand(n), to = util.rand(n);
       if (from === to || scripts[to].hitBy != null || events.some(e => e.from === from || e.from === to)) continue;
       const tb = rnd(3, end);                      // momento en que suelta las boleadoras
@@ -286,7 +299,7 @@
       if (events.some(e => Math.abs(e.tb - tb) < 2.5)) continue;
       const a = posAt(scripts[from], tb - TWIRL), b = posAt(scripts[from], tb), c = posAt(scripts[to], th);
       if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
-      if (Math.abs(b.d - c.d) > 260) continue;      // que estén cerca, así entran los dos en cuadro
+      if (c.d - b.d < 30 || c.d - b.d > 260) continue;   // siempre hacia adelante, a alguien que va cerca
       if (Math.min(b.d, c.d) < camAt(scripts, th) + 40) continue;   // y que no queden fuera de la cámara
       if (!tieUp(scripts[to], th)) continue;
       scripts[to].hitBy = from;
@@ -295,15 +308,92 @@
     return events;
   }
 
+  /* ---------- Arma de portales ---------- */
+  const AIM = 0.6;             // segundos apuntando
+  const SHOT = 0.45;           // segundos que tarda el disparo en llegar
+  const WARP = 0.35;           // segundos "adentro" del portal
+  const BACK = 2 * 134;        // retrocede dos vallas
+
+  /** Alguien saca un arma de portales y le dispara a uno que va adelante: entra a un portal naranja
+      y sale por uno azul dos vallas más atrás. */
+  function addPortal(scripts) {
+    const n = scripts.length;
+    if (n < 2 || Math.random() >= 0.5) return [];
+    const finishes = scripts.map(s => s.finish).filter(isFinite);
+    const end = (finishes.length ? Math.min(...finishes) : 20) - 3;
+    for (let tries = 0; tries < 150; tries++) {
+      const from = util.rand(n), to = util.rand(n);
+      if (from === to) continue;
+      if (allEvents(scripts).some(({ e }) => [from, to].includes(e.from) || [from, to].includes(e.to))) continue;
+      const ts = rnd(3.5, end), th = ts + SHOT;
+      if (busyNear(scripts, ts, 0.8)) continue;
+      const a = posAt(scripts[from], ts - AIM), b = posAt(scripts[from], ts), c = posAt(scripts[to], th);
+      if (a.seg.type !== 'run' || b.seg.type !== 'run' || c.seg.type !== 'run') continue;
+      if (c.d - b.d < 40 || c.d - b.d > 300) continue;           // hacia adelante, a alguien cerca
+      // dónde sale: dos vallas atrás, fuera de la zona de salto
+      let xb = c.d - BACK;
+      const j = VALLAS.findIndex(v => xb > v - SALTO / 2 - 6 && xb < v + SALTO / 2 + 6);
+      if (j >= 0) xb = VALLAS[j] - SALTO / 2 - 6;
+      if (xb < 10) continue;
+      const cam = camAt(scripts, th + WARP + 0.3);
+      if (xb < cam + 30 || b.d < camAt(scripts, ts) + 30) continue;  // que se vean el tirador y la salida
+      const sc = scripts[to];
+      const k = sc.segs.findIndex(s2 => th >= s2.t0 && th < s2.t1), seg = sc.segs[k];
+      const segs = [...sc.segs.slice(0, k), { ...seg, t1: th, x1: c.d }, { type: 'portal', t0: th, t1: th + WARP, x0: c.d, x1: xb }];
+      let kn = VALLAS.findIndex(v => v - SALTO / 2 >= xb);
+      if (kn === -1) kn = VALLAS.length;
+      Object.assign(sc, runFrom(segs, sc.knocks.filter(q => q.t < th), th + WARP, xb, sc.base, kn));
+      return [{ from, to, ts, th, xh: c.d, xb }];
+    }
+    return [];
+  }
+
+  /** Portal ovalado parado sobre el piso. `k` 0→1 lo abre. */
+  function drawPortal(c, x, ground, s, color, k, time) {
+    if (k <= 0) return;
+    const rx = s * 0.2 * k, ry = s * 0.52 * k, cy = ground - s * 0.5;
+    c.save();
+    c.shadowColor = color; c.shadowBlur = s * 0.35;
+    const g = c.createRadialGradient(x, cy, 0, x, cy, ry);
+    g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(0.45, color); g.addColorStop(1, 'rgba(0,0,0,.2)');
+    c.fillStyle = g;
+    c.beginPath(); c.ellipse(x, cy, rx, ry, 0, 0, Math.PI * 2); c.fill();
+    c.shadowBlur = 0;
+    c.strokeStyle = color; c.lineWidth = Math.max(2, s * 0.06);
+    c.beginPath(); c.ellipse(x, cy, rx, ry, 0, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = 'rgba(255,255,255,.8)';
+    for (let i = 0; i < 6; i++) {
+      const a = time * 6 + i * 1.047;
+      c.beginPath(); c.arc(x + Math.cos(a) * rx * 1.15, cy + Math.sin(a) * ry * 1.08, Math.max(1, s * 0.025), 0, Math.PI * 2); c.fill();
+    }
+    c.restore();
+  }
+
+  /** Arma de portales en la mano (x, y), apuntando hacia adelante. */
+  function drawPortalGun(c, x, y, s, time) {
+    const L = s * 0.26, H = s * 0.1;
+    c.save();
+    c.translate(x, y);
+    c.fillStyle = '#f2f2f5';
+    c.beginPath(); c.roundRect ? c.roundRect(-L * 0.25, -H / 2, L, H, H * 0.5) : c.rect(-L * 0.25, -H / 2, L, H); c.fill();
+    c.fillStyle = '#2a2a33'; c.fillRect(L * 0.65, -H * 0.35, L * 0.18, H * 0.7);
+    c.fillStyle = '#2a2a33'; c.fillRect(-L * 0.05, H * 0.3, H * 0.45, H * 0.8);
+    c.shadowColor = '#ff9a1f'; c.shadowBlur = s * 0.2;
+    c.fillStyle = `rgba(255,154,31,${0.7 + 0.3 * Math.sin(time * 20)})`;
+    c.beginPath(); c.arc(L * 0.88, 0, H * 0.32, 0, Math.PI * 2); c.fill();
+    c.restore();
+  }
+
   /** Arma la carrera de todos de modo que `winnerIdx` llegue primero (con final reñido si se puede). */
   function makeRace(n, winnerIdx) {
     let best = null, bestScore = Infinity, accepted = 0;
     for (let tries = 0; tries < 6000 && accepted < 25; tries++) {
       const scripts = Array.from({ length: n }, makeScript);
       scripts.bolas = addBolas(scripts);
+      scripts.portals = addPortal(scripts);
       scripts.meteors = addMeteor(scripts);
-      scripts.taxis = addTaxi(scripts);
       scripts.pigeons = addPigeon(scripts);
+      scripts.taxis = addTaxi(scripts);
       const w = scripts[winnerIdx];
       if (w.out) continue;
       let second = Infinity, ok = true;
@@ -320,7 +410,7 @@
     }
     if (!best) {                                       // salvaguarda (prácticamente imposible)
       best = Array.from({ length: n }, makeScript);
-      best.bolas = []; best.meteors = []; best.taxis = []; best.pigeons = [];
+      best.bolas = []; best.portals = []; best.meteors = []; best.taxis = []; best.pigeons = [];
       const order = best.map((s, i) => [s.finish, i]).sort((a, b) => a[0] - b[0]);
       [best[winnerIdx], best[order[0][1]]] = [best[order[0][1]], best[winnerIdx]];
     }
@@ -407,6 +497,7 @@
 
     const line = (pts, color, w) => { c.strokeStyle = color; c.lineWidth = w; c.beginPath(); c.moveTo(pts[0][0], pts[0][1]); for (const p of pts.slice(1)) c.lineTo(p[0], p[1]); c.stroke(); };
     if (o.twirl != null) P.arms[0] = [2.75, 2.95];  // brazo arriba revoleando las boleadoras
+    if (o.gun) P.arms[0] = [1.5, 1.6];              // brazo estirado apuntando con el arma de portales
     const armPts = P.arms.map(([a, b]) => { const e = end(sh[0], sh[1], a, A1); return [sh, e, end(e[0], e[1], b, A2)]; });
 
     // pierna y brazo de atrás (más oscuros)
@@ -449,6 +540,7 @@
       c.beginPath(); c.ellipse(head[0] - hr * 0.35, head[1] - hr * 0.45, hr * 0.1, hr * 0.25, 0.3, 0, Math.PI * 2); c.fill();
     }
     if (o.pigeon) drawPigeon(c, head[0] - hr * 0.1, head[1] - hr * 0.8, s * 0.3, { face: Math.sin(o.time * 1.7) > 0 ? 1 : -1, flap: Math.max(0, Math.sin(o.time * 22)) * (Math.sin(o.time * 3) > 0.2 ? 1 : 0.15) });
+    if (o.gun) drawPortalGun(c, armPts[0][2][0], armPts[0][2][1], s, o.time);
     if (o.twirl != null) drawBolas(c, armPts[0][2][0], armPts[0][2][1], s * 0.24, o.twirl, 0.35, Math.max(1.8, s * 0.05), 'hand');
     c.restore();
 
@@ -830,6 +922,11 @@
         else if (seg.type === 'stumble') Sound.clack(0.6);
         else if (seg.type === 'jump') Sound.tone(520 + i * 7, 0.06, { type: 'triangle', vol: 0.025, slide: 780 });
       });
+      for (const [k, e] of (this.scripts.portals || []).entries()) {
+        if (this.t >= e.ts && !this.bolasFx.has('o' + k + 's')) { this.bolasFx.add('o' + k + 's'); Sound.tone(1500, 0.28, { type: 'sawtooth', vol: 0.05, slide: 400 }); }
+        if (this.t >= e.th - 0.2 && !this.bolasFx.has('o' + k + 'o')) { this.bolasFx.add('o' + k + 'o'); Sound.tone(160, 0.45, { type: 'sine', vol: 0.14, slide: 620 }); }
+        if (this.t >= e.th + WARP && !this.bolasFx.has('o' + k + 'x')) { this.bolasFx.add('o' + k + 'x'); Sound.tone(620, 0.4, { type: 'sine', vol: 0.12, slide: 150 }); Sound.cheer(1.6, 0.09); }
+      }
       for (const [k, e] of (this.scripts.pigeons || []).entries()) {
         if (this.t >= e.th - LAND && !this.bolasFx.has('p' + k + 'a')) {
           this.bolasFx.add('p' + k + 'a');
@@ -987,6 +1084,15 @@
         // taxi
         for (const tx of (this.scripts && this.scripts.taxis) || []) if (tx.to === i) this.drawTaxiFor(c, tx, t, ground, s, lane);
 
+        // portales
+        for (const e of (this.scripts && this.scripts.portals) || []) {
+          if (e.to !== i) continue;
+          const kOpen = Math.min(1, (t - (e.th - 0.2)) / 0.15), kClose = Math.min(1, (e.th + 0.55 - t) / 0.2);
+          drawPortal(c, this.xFor(e.xh) + s * 0.12, ground, s, '#ff9a1f', Math.min(kOpen, kClose), this.time);
+          const bOpen = Math.min(1, (t - e.th) / 0.15), bClose = Math.min(1, (e.th + WARP + 0.6 - t) / 0.25);
+          drawPortal(c, this.xFor(e.xb), ground, s, '#2fa8ff', Math.min(bOpen, bClose), this.time);
+        }
+
         // cráter del meteorito
         for (const m of (this.scripts && this.scripts.meteors) || []) if (m.to === i && t >= m.tm) this.drawCrater(c, this.xFor(m.x), ground, s, t - m.tm);
 
@@ -999,7 +1105,8 @@
         const burntNow = sc && t > 0 && ['blast', 'burnt'].includes(segAt(sc, t).seg.type);
         const taxiNow = sc && t > 0 && ['hail', 'taxi', 'hopout'].includes(segAt(sc, t).seg.type);
         const pigeonNow = sc && t > 0 && segAt(sc, t).seg.type === 'pigeon';
-        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : taxiNow ? '🚕 ' : pigeonNow ? '🐦 ' : '';
+        const portalNow = sc && t > 0 && (this.scripts.portals || []).some(e => e.to === i && t >= e.th && t < e.th + 1.5);
+        const prefix = rank ? (rank === 1 ? '🥇 ' : `${rank}° `) : outNow ? '✖ ' : tiedNow ? '🪢 ' : burntNow ? '☄️ ' : taxiNow ? '🚕 ' : pigeonNow ? '🐦 ' : portalNow ? '🌀 ' : '';
         c.fillStyle = lane.color;
         c.beginPath(); c.arc(10, y0 + laneH / 2, Math.max(3, fs * 0.3), 0, Math.PI * 2); c.fill();
         c.fillStyle = outNow ? 'rgba(255,255,255,.45)' : '#fff';
@@ -1034,6 +1141,7 @@
         const met = sc && t > 0 && (this.scripts.meteors || []).find(e => e.to === i && t >= e.tm && t < e.until);
         const burnt = !!met && ['blast', 'burnt', 'getup'].includes(type);
         const thr = sc && t > 0 && (this.scripts.bolas || []).find(e => e.from === i && t >= e.tb - TWIRL && t < e.tb);
+        const gun = !!(sc && t > 0 && (this.scripts.portals || []).find(e => e.from === i && t >= e.ts - AIM && t < e.ts + 0.25));
         const twirl = thr ? (t - thr.tb) * 22 : null;
         const rx = this.xFor(d);
         if (rx < this.startX - 1) {
@@ -1042,12 +1150,13 @@
           c.fillStyle = lane.color; c.globalAlpha = 0.85;
           c.beginPath(); c.moveTo(this.startX + 6, ay); c.lineTo(this.startX + 16, ay - 6); c.lineTo(this.startX + 16, ay + 6); c.fill();
           c.globalAlpha = 1;
-        } else if (type !== 'taxi') drawRunner(c, rx, ground + zig, s, { type, phase, tilt: pigeon ? Math.sin(this.time * 7) * 0.12 : tilt, lift, alpha, tied, twirl, burnt, pigeon, splat, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
+        } else if (type !== 'taxi' && type !== 'portal') drawRunner(c, rx, ground + zig, s, { type, phase, tilt: pigeon ? Math.sin(this.time * 7) * 0.12 : tilt, lift, alpha, tied, twirl, gun, burnt, pigeon, splat, air: type === 'blast', time: this.time, color: lane.color, skin: lane.skin, hair: lane.hair });
       }
 
       this.drawBolasFlight(c, t, laneH, s);
       this.drawMeteor(c, t, laneH, s);
       this.drawPigeonFlight(c, t, laneH, s);
+      this.drawPortalShots(c, t, laneH, s);
       this.drawMinimap(c, t);
 
       // cuenta regresiva
@@ -1160,6 +1269,26 @@
             c.restore();
           }
         }
+      }
+    }
+
+    /** El disparo naranja que va del arma hasta delante del otro. */
+    drawPortalShots(c, t, laneH, s) {
+      for (const e of (this.scripts && this.scripts.portals) || []) {
+        const t0 = e.ts, t1 = e.th - 0.2;
+        if (t < t0 || t >= t1) continue;
+        const groundOf = i => this.trackTop + i * laneH + laneH * 0.86;
+        const ax = this.xFor(posAt(this.scripts[e.from], t).d) + s * 0.4, ay = groundOf(e.from) - s * 0.6;
+        const bx = this.xFor(e.xh) + s * 0.12, by = groundOf(e.to) - s * 0.5;
+        const p = (t - t0) / (t1 - t0), x = ax + (bx - ax) * p, y = ay + (by - ay) * p;
+        const tx = ax + (bx - ax) * Math.max(0, p - 0.25), ty = ay + (by - ay) * Math.max(0, p - 0.25);
+        c.save();
+        c.shadowColor = '#ff9a1f'; c.shadowBlur = s * 0.3;
+        c.strokeStyle = 'rgba(255,170,60,.85)'; c.lineWidth = Math.max(2, s * 0.06); c.lineCap = 'round';
+        c.beginPath(); c.moveTo(tx, ty); c.lineTo(x, y); c.stroke();
+        c.fillStyle = '#fff3d6';
+        c.beginPath(); c.arc(x, y, Math.max(3, s * 0.07), 0, Math.PI * 2); c.fill();
+        c.restore();
       }
     }
 
